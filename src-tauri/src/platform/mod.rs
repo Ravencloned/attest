@@ -19,7 +19,7 @@ mod unix;
 use unix as sys;
 
 /// Opaque handle to the window that was focused before our popup opened.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FocusHandle(pub isize);
 
 /// Snapshot the currently focused window. Call this the instant the hotkey
@@ -46,19 +46,57 @@ const PASTE_MOD: Key = Key::Meta;
 #[cfg(not(target_os = "macos"))]
 const PASTE_MOD: Key = Key::Control;
 
-/// Insert `text` into the (already re-focused) target field.
+/// Insert `text` into the target field.
 ///
 /// Strategy:
-/// 1. Restore focus to the original window.
-/// 2. Type the text directly via SendInput (primary).
-/// 3. If typing fails, fall back to a clipboard paste — saving and restoring
-///    the user's existing clipboard around it.
-/// 4. If even that fails, leave the text on the clipboard and tell the user.
+/// 1. Wait for the user's physically-held keys (Ctrl/Enter from the
+///    Ctrl+Enter accept) to be released, so the target app doesn't interpret
+///    our synthetic keystrokes as shortcut chords.
+/// 2. Restore focus to the original window and VERIFY it is foreground; if it
+///    isn't (window closed, focus stolen), never type blindly — degrade to the
+///    clipboard-notice outcome instead.
+/// 3. Type the text directly via SendInput (primary).
+/// 4. If typing fails, fall back to a clipboard paste — saving the user's
+///    existing clipboard and restoring it after the target had time to paste.
+/// 5. If even that fails, leave the text on the clipboard and tell the user.
 pub fn insert_text(handle: Option<&FocusHandle>, text: &str) -> AppResult<InsertOutcome> {
-    if let Some(h) = handle {
-        restore_focus(h);
-        // Give the OS a moment to actually move focus before we send input.
-        std::thread::sleep(std::time::Duration::from_millis(90));
+    sys::wait_modifiers_released();
+
+    match handle {
+        Some(h) => {
+            restore_focus(h);
+            // Give the OS a moment to actually move focus before we verify.
+            std::thread::sleep(std::time::Duration::from_millis(90));
+            // Authoritative check: is the original window really foreground
+            // now? SetForegroundWindow's return value alone is unreliable in
+            // both directions, so we re-check rather than trust it.
+            if !sys::is_foreground(h) {
+                return clipboard_notice(
+                    text,
+                    "The window you were in is gone or can't take focus",
+                );
+            }
+        }
+        None => {
+            if cfg!(windows) {
+                // On Windows we always capture a target; having none means we
+                // can't know where the text would land. Don't type blindly.
+                return clipboard_notice(text, "Attest couldn't identify the original window");
+            }
+            // On macOS/Linux there is no focus capture (yet): hiding the popup
+            // hands focus back to the previous app. Give the WM a moment.
+            std::thread::sleep(std::time::Duration::from_millis(150));
+        }
+    }
+
+    // UIPI silently discards synthetic input sent to a higher-integrity
+    // (admin) process — SendInput still reports success, so we must check
+    // up front instead of "detecting" a failure that never surfaces.
+    if sys::target_blocks_input(handle) {
+        return clipboard_notice(
+            text,
+            "The target app is running as administrator, so Attest can't type into it",
+        );
     }
 
     // Primary: type directly.
@@ -70,6 +108,24 @@ pub fn insert_text(handle: Option<&FocusHandle>, text: &str) -> AppResult<Insert
         }),
         Err(type_err) => paste_fallback(text, &type_err),
     }
+}
+
+/// Terminal fallback: put `text` on the clipboard (deliberately NOT restoring
+/// the previous contents — the text has to live somewhere the user can reach)
+/// and tell the user exactly what happened and what to do.
+fn clipboard_notice(text: &str, why: &str) -> AppResult<InsertOutcome> {
+    let mut clip = arboard::Clipboard::new()
+        .map_err(|e| AppError::Insert(format!("{why}, and the clipboard is unavailable: {e}")))?;
+    clip.set_text(text.to_string()).map_err(|e| {
+        AppError::Insert(format!("{why}, and copying to the clipboard failed: {e}"))
+    })?;
+    Ok(InsertOutcome {
+        method: "clipboard".into(),
+        restored_clipboard: false,
+        message: format!(
+            "{why} — copied to your clipboard instead (replacing its previous contents). Press Ctrl/Cmd+V to paste."
+        ),
+    })
 }
 
 fn type_text(text: &str) -> AppResult<()> {
@@ -88,9 +144,10 @@ fn type_text(text: &str) -> AppResult<()> {
 enum ClipSnapshot {
     Text(String),
     Image(arboard::ImageData<'static>),
-    /// Held content we can't read/reproduce with arboard (files, HTML, RTF).
-    /// We must not clear it — replacing it with our text is the unavoidable
-    /// cost of a paste, but we won't pretend we restored it.
+    Files(Vec<std::path::PathBuf>),
+    /// Held content we can't read/reproduce with arboard (HTML-only, RTF,
+    /// app-custom formats). We must not clear it — replacing it with our text
+    /// is the unavoidable cost of a paste, but we won't pretend we restored it.
     Unknown,
     Empty,
 }
@@ -102,10 +159,28 @@ fn snapshot_clipboard(clip: &mut arboard::Clipboard) -> ClipSnapshot {
         Err(_) => return ClipSnapshot::Unknown,
     }
     match clip.get_image() {
-        Ok(img) => ClipSnapshot::Image(img),
-        Err(arboard::Error::ContentNotAvailable) => ClipSnapshot::Empty,
-        Err(_) => ClipSnapshot::Unknown,
+        Ok(img) => return ClipSnapshot::Image(img),
+        Err(arboard::Error::ContentNotAvailable) => {}
+        Err(_) => return ClipSnapshot::Unknown,
     }
+    match clip.get().file_list() {
+        Ok(files) => return ClipSnapshot::Files(files),
+        Err(arboard::Error::ContentNotAvailable) => {}
+        Err(_) => return ClipSnapshot::Unknown,
+    }
+    // "Not available as text/image/files" does NOT mean empty (HTML-only, RTF,
+    // custom formats). Only call it empty when the OS verifiably agrees;
+    // Unknown takes the safe, non-destructive path.
+    if sys::clipboard_is_empty() {
+        ClipSnapshot::Empty
+    } else {
+        ClipSnapshot::Unknown
+    }
+}
+
+/// Whether a snapshot is something [`restore_clipboard`] can faithfully put back.
+fn snapshot_restorable(saved: &ClipSnapshot) -> bool {
+    !matches!(saved, ClipSnapshot::Unknown)
 }
 
 fn paste_fallback(text: &str, primary_err: &AppError) -> AppResult<InsertOutcome> {
@@ -131,16 +206,30 @@ fn paste_fallback(text: &str, primary_err: &AppError) -> AppResult<InsertOutcome
     let paste_ok = send_paste().is_ok();
 
     if paste_ok {
-        // Let the paste consume the clipboard before we restore it.
-        std::thread::sleep(std::time::Duration::from_millis(140));
-        let restored = restore_clipboard(&mut clip, saved);
+        // The synthetic Ctrl/Cmd+V only ENQUEUES key events; the target app
+        // reads the clipboard whenever it gets around to processing the paste.
+        // Restoring on a short synchronous timer can race that and make the
+        // target paste the user's OLD clipboard. So: restore on a detached
+        // thread after ~900ms, and only if nothing else wrote to the clipboard
+        // in the meantime (checked via the OS clipboard sequence number).
+        let restorable = snapshot_restorable(&saved);
+        let seq_after_set = sys::clipboard_sequence();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(900));
+            if sys::clipboard_sequence() != seq_after_set {
+                return; // someone (maybe the user) wrote since — don't stomp it
+            }
+            if let Ok(mut clip) = arboard::Clipboard::new() {
+                let _ = restore_clipboard(&mut clip, saved);
+            }
+        });
         return Ok(InsertOutcome {
             method: "pasted".into(),
-            restored_clipboard: restored,
-            message: if restored {
-                "Direct typing was blocked, so it was pasted for you.".into()
+            restored_clipboard: restorable,
+            message: if restorable {
+                "Direct typing was blocked, so it was pasted for you. Your previous clipboard is restored right after.".into()
             } else {
-                "Pasted for you. Note: your previous clipboard content couldn't be restored.".into()
+                "Pasted for you. Note: your previous clipboard held content Attest can't re-create, so it wasn't restored.".into()
             },
         });
     }
@@ -151,7 +240,7 @@ fn paste_fallback(text: &str, primary_err: &AppError) -> AppResult<InsertOutcome
         method: "clipboard".into(),
         restored_clipboard: false,
         message:
-            "Couldn't insert automatically — copied to your clipboard, press Ctrl/Cmd+V to paste."
+            "Couldn't insert automatically — copied to your clipboard (replacing its previous contents). Press Ctrl/Cmd+V to paste."
                 .into(),
     })
 }
@@ -162,6 +251,7 @@ fn restore_clipboard(clip: &mut arboard::Clipboard, saved: ClipSnapshot) -> bool
     match saved {
         ClipSnapshot::Text(prev) => clip.set_text(prev).is_ok(),
         ClipSnapshot::Image(img) => clip.set_image(img).is_ok(),
+        ClipSnapshot::Files(files) => clip.set().file_list(&files).is_ok(),
         // It was genuinely empty before: clearing our text is a faithful restore.
         ClipSnapshot::Empty => clip.clear().is_ok(),
         // Held unreadable content: do NOT clear (would be destructive) and do
@@ -173,9 +263,13 @@ fn restore_clipboard(clip: &mut arboard::Clipboard, saved: ClipSnapshot) -> bool
 fn send_paste() -> AppResult<()> {
     let mut enigo = Enigo::new(&Settings::default())
         .map_err(|e| AppError::Insert(format!("input backend unavailable: {e}")))?;
-    enigo
+    let pressed = enigo
         .key(PASTE_MOD, Direction::Press)
-        .and_then(|_| enigo.key(Key::Unicode('v'), Direction::Click))
-        .and_then(|_| enigo.key(PASTE_MOD, Direction::Release))
+        .and_then(|_| enigo.key(Key::Unicode('v'), Direction::Click));
+    // ALWAYS release the modifier, even if the 'v' failed — otherwise Ctrl/Cmd
+    // is left logically stuck down system-wide.
+    let released = enigo.key(PASTE_MOD, Direction::Release);
+    pressed
+        .and(released)
         .map_err(|e| AppError::Insert(format!("paste shortcut failed: {e}")))
 }

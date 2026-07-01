@@ -14,3 +14,33 @@ pub fn capture_focus() -> Option<FocusHandle> {
 pub fn restore_focus(_handle: &FocusHandle) -> bool {
     false
 }
+
+/// No focus capture on this platform yet, so there is nothing to verify —
+/// callers only reach this with a handle on Windows.
+pub fn is_foreground(_handle: &FocusHandle) -> bool {
+    true
+}
+
+/// Best-effort seam. Without an OS-level key-state API wired up here we just
+/// give the user a beat to let go of the Ctrl/Cmd+Enter chord.
+pub fn wait_modifiers_released() {
+    std::thread::sleep(std::time::Duration::from_millis(120));
+}
+
+/// UIPI is a Windows concept; nothing equivalent to pre-check here.
+pub fn target_blocks_input(_handle: Option<&FocusHandle>) -> bool {
+    false
+}
+
+/// We can't verifiably distinguish "empty" from "holds formats arboard can't
+/// read" off-Windows, so answer conservatively: the caller then treats the
+/// clipboard as Unknown and never destructively clears it.
+pub fn clipboard_is_empty() -> bool {
+    false
+}
+
+/// No cheap clipboard write-counter off-Windows; a constant makes the delayed
+/// restore always proceed (best-effort, matching prior behavior).
+pub fn clipboard_sequence() -> u32 {
+    0
+}

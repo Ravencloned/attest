@@ -2,7 +2,7 @@
 //! a self-contained module implementing [`Provider`]. Adding a new type is one
 //! new file plus one line in [`registry`] — the core never changes.
 //!
-//! The shared generation engine (see `commands::run_generate`) owns the LLM
+//! The shared generation engine (see `commands::generate`) owns the LLM
 //! streaming loop; a provider only declares *how* to prompt, *how* to parse the
 //! model's JSON into an artifact, and *how* to prove that artifact. Proving
 //! must ACTUALLY run/validate — never fake it.

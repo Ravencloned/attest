@@ -22,10 +22,13 @@ impl Provider for CronProvider {
 
     fn detect(&self, input: &str) -> f32 {
         let s = input.to_ascii_lowercase();
-        let strong = [
-            "every", "daily", "weekly", "hourly", "midnight", "cron", "each ", "am", "pm",
-            "o'clock", "schedule",
+        // Phrases can match as substrings; short tokens like "am"/"pm" must
+        // match whole words or they'd fire inside e.g. "example" or "pmap".
+        let strong_phrases = [
+            "every", "daily", "weekly", "hourly", "midnight", "cron", "each ", "o'clock",
+            "schedule",
         ];
+        let strong_words = ["am", "pm"];
         let days = [
             "monday",
             "tuesday",
@@ -37,8 +40,15 @@ impl Provider for CronProvider {
             "weekday",
             "weekend",
         ];
+        let words: Vec<&str> = s
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .collect();
+        let has_word = |k: &str| words.contains(&k);
+
         let mut score: f32 = 0.2; // Phase-1 baseline: cron is the only provider.
-        if strong.iter().any(|k| s.contains(k)) {
+        if strong_phrases.iter().any(|k| s.contains(k)) || strong_words.iter().any(|k| has_word(k))
+        {
             score += 0.5;
         }
         if days.iter().any(|k| s.contains(k)) {
@@ -58,6 +68,8 @@ Rules:\n\
 - Exactly 5 space-separated fields. No seconds field. No year field.\n\
 - day-of-week: 0-6 where 0=Sunday (you may also use 1-5 for Mon-Fri).\n\
 - Use ranges (1-5), lists (1,3,5) and steps (*/15) where natural.\n\
+- ONLY standard syntax: digits, '*', ',', '-', '/'. Never use Quartz \
+extensions like '?', 'L', 'W' or '#'.\n\
 - Interpret clock times in the user's timezone, which is '{tz}'. If the user \
 names a different timezone, honor it and report that one.\n\
 - Do NOT invent a schedule the user didn't ask for; if ambiguous, choose the \
@@ -87,17 +99,68 @@ Respond with ONLY a JSON object of this exact shape:\n\
             .to_string();
         let explanation = v["explanation"].as_str().unwrap_or("").trim().to_string();
 
-        Ok(Artifact::new("cron", cron, explanation).with_extra(json!({ "timezone": timezone })))
+        Ok(Artifact::new("cron", cron, explanation)
+            // Keep BOTH zones: the proof runs in `timezone` (the model may
+            // legitimately honor a zone the user named), and `user_timezone`
+            // lets prove() flag any divergence so it can't slip past unseen.
+            .with_extra(json!({ "timezone": timezone, "user_timezone": tz })))
     }
 
     fn prove(&self, artifact: &Artifact) -> Proof {
         let tz_name = artifact.extra["timezone"].as_str().unwrap_or("UTC");
-        prove_cron(&artifact.content, tz_name)
+        let user_tz = artifact.extra["user_timezone"].as_str().unwrap_or(tz_name);
+        prove_cron(&artifact.content, tz_name, user_tz)
     }
 }
 
+/// Is `expr` a STANDARD 5-field cron expression — the dialect plain
+/// crontab/Vixie cron accepts? croner itself is more liberal (it quietly
+/// supports Quartz-isms like `?`, `L`, `W`, `#` and `@nicknames`), so proving
+/// with croner alone could stamp "verified" on an expression the user's real
+/// crontab would reject. Names like WED or JUL are substituted before the
+/// character check so their letters don't false-positive as extensions.
+fn is_standard_cron(expr: &str) -> bool {
+    let fields: Vec<&str> = expr.split_whitespace().collect();
+    if fields.len() != 5 {
+        return false;
+    }
+    const MONTHS: [&str; 12] = [
+        "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC",
+    ];
+    const DAYS: [&str; 7] = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"];
+    let strip = |field: &str, names: &[&str]| -> String {
+        let mut f = field.to_ascii_uppercase();
+        for (i, name) in names.iter().enumerate() {
+            f = f.replace(name, &i.to_string());
+        }
+        f
+    };
+    let normalized = [
+        fields[0].to_string(),
+        fields[1].to_string(),
+        fields[2].to_string(),
+        strip(fields[3], &MONTHS),
+        strip(fields[4], &DAYS),
+    ];
+    normalized
+        .iter()
+        .all(|f| f.chars().all(|c| c.is_ascii_digit() || "*,-/".contains(c)))
+}
+
 /// The real proof: compute and format the next `NEXT_N` fire times.
-fn prove_cron(expr: &str, tz_name: &str) -> Proof {
+fn prove_cron(expr: &str, tz_name: &str, user_tz: &str) -> Proof {
+    // Refuse to bless non-standard dialects, even though croner could compute
+    // them — the proof must attest to what the user's crontab will do.
+    if !is_standard_cron(expr) {
+        return Proof::unverified(
+            "cron-next-runs",
+            format!("'{expr}'"),
+            "Expression uses non-standard cron syntax (e.g. ?, L, W, #, @daily) that plain \
+             crontab does not support."
+                .to_string(),
+        );
+    }
+
     // Resolve the timezone.
     let tz: chrono_tz::Tz = match tz_name.parse() {
         Ok(t) => t,
@@ -123,8 +186,20 @@ fn prove_cron(expr: &str, tz_name: &str) -> Proof {
     };
 
     let now = Utc::now().with_timezone(&tz);
-    let mut lines: Vec<ProofLine> = Vec::with_capacity(NEXT_N);
+    let mut lines: Vec<ProofLine> = Vec::with_capacity(NEXT_N + 1);
+
+    // The proof is only "in your timezone" if the zone we prove in IS the
+    // user's. When the model chose a different (valid) zone, keep the proof
+    // honest in that zone but make the divergence impossible to miss.
+    if tz_name != user_tz {
+        lines.push(ProofLine::info(
+            format!("Times shown in {tz_name}, not your local {user_tz}"),
+            "the schedule names (or the model chose) a different timezone",
+        ));
+    }
+
     let mut cursor = now;
+    let mut fire_count = 0usize;
     for _ in 0..NEXT_N {
         match cron.find_next_occurrence(&cursor, false) {
             Ok(next) => {
@@ -136,9 +211,10 @@ fn prove_cron(expr: &str, tz_name: &str) -> Proof {
                     detail: Some(rel),
                 });
                 cursor = next;
+                fire_count += 1;
             }
             Err(e) => {
-                if lines.is_empty() {
+                if fire_count == 0 {
                     return Proof::unverified(
                         "cron-next-runs",
                         format!("'{expr}'"),
@@ -150,7 +226,7 @@ fn prove_cron(expr: &str, tz_name: &str) -> Proof {
         }
     }
 
-    if lines.is_empty() {
+    if fire_count == 0 {
         return Proof::unverified(
             "cron-next-runs",
             format!("'{expr}'"),
@@ -161,9 +237,8 @@ fn prove_cron(expr: &str, tz_name: &str) -> Proof {
     Proof::verified(
         "cron-next-runs",
         format!(
-            "Next {} run{} · timezone {tz_name}",
-            lines.len(),
-            if lines.len() == 1 { "" } else { "s" }
+            "Next {fire_count} run{} · timezone {tz_name}",
+            if fire_count == 1 { "" } else { "s" }
         ),
         lines,
     )
@@ -202,21 +277,68 @@ mod tests {
 
     #[test]
     fn weekday_6pm_is_verified() {
-        let p = prove_cron("0 18 * * 1-5", "Asia/Kolkata");
+        let p = prove_cron("0 18 * * 1-5", "Asia/Kolkata", "Asia/Kolkata");
         assert!(p.verified);
         assert_eq!(p.lines.len(), 5);
+        assert!(p.lines.iter().all(|l| l.ok == Some(true)));
     }
 
     #[test]
     fn invalid_expr_is_unverified() {
-        let p = prove_cron("not a cron", "UTC");
+        let p = prove_cron("not a cron", "UTC", "UTC");
         assert!(!p.verified);
         assert!(p.error.is_some());
     }
 
     #[test]
     fn bad_timezone_is_unverified() {
-        let p = prove_cron("0 18 * * *", "Mars/Phobos");
+        let p = prove_cron("0 18 * * *", "Mars/Phobos", "Mars/Phobos");
         assert!(!p.verified);
+    }
+
+    #[test]
+    fn quartz_extensions_are_unverified() {
+        // croner would happily compute these — a real crontab rejects them.
+        for expr in ["0 9 * * MON#1", "0 0 L * *", "0 0 ? * *", "0 12 15W * *"] {
+            let p = prove_cron(expr, "UTC", "UTC");
+            assert!(!p.verified, "{expr} must not be blessed as standard");
+            assert!(p.error.unwrap().contains("non-standard"));
+        }
+    }
+
+    #[test]
+    fn nicknames_are_unverified() {
+        let p = prove_cron("@daily", "UTC", "UTC");
+        assert!(!p.verified);
+    }
+
+    #[test]
+    fn month_and_day_names_stay_verified() {
+        // WED contains 'W' and JUL contains 'L' — the name substitution must
+        // keep these standard-legal expressions verified.
+        assert!(prove_cron("0 9 * * WED", "UTC", "UTC").verified);
+        assert!(prove_cron("0 0 1 JUL *", "UTC", "UTC").verified);
+    }
+
+    #[test]
+    fn six_fields_are_unverified() {
+        let p = prove_cron("0 0 18 * * 1-5", "UTC", "UTC");
+        assert!(!p.verified);
+    }
+
+    #[test]
+    fn timezone_divergence_is_flagged() {
+        let p = prove_cron("0 18 * * *", "UTC", "Asia/Kolkata");
+        assert!(p.verified);
+        let first = &p.lines[0];
+        assert_eq!(first.ok, None);
+        assert!(first.label.contains("not your local Asia/Kolkata"));
+    }
+
+    #[test]
+    fn same_timezone_has_no_divergence_line() {
+        let p = prove_cron("0 18 * * *", "UTC", "UTC");
+        assert!(p.verified);
+        assert!(p.lines.iter().all(|l| l.ok == Some(true)));
     }
 }

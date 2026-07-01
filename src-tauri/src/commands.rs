@@ -2,28 +2,50 @@
 
 use crate::error::{AppError, AppResult};
 use crate::llm::{stream_chat, ChatConfig};
-use crate::model::{GenerationResult, InsertOutcome, Settings};
+use crate::model::{GenChunk, GenerationResult, InsertOutcome, Settings};
 use crate::popup;
 use crate::providers::{registry, route};
 use crate::state::AppState;
 use crate::{hotkey, platform, secrets, settings as settings_store};
+use std::sync::atomic::Ordering;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 
 const EVT_GEN_CHUNK: &str = "attest://gen-chunk";
 
+/// Only the Settings window may touch secrets or persisted settings. The popup
+/// renders LLM-derived content, so it gets the least privilege that still
+/// works — defense-in-depth if its webview is ever compromised.
+fn require_settings_window(window: &tauri::Window) -> AppResult<()> {
+    if window.label() == "settings" {
+        Ok(())
+    } else {
+        Err(AppError::Other(
+            "This action is only available from the Settings window.".into(),
+        ))
+    }
+}
+
 /// Generate an artifact for `input`, streaming tokens to the popup, then run
 /// its proof. Returns the artifact + proof together.
+///
+/// `gen_id` is the popup's own sequence number for this request: every chunk
+/// is emitted tagged with it (so the popup can drop strays from an abandoned
+/// generation), and the stream aborts server-side as soon as a newer
+/// generation or a cancel supersedes it.
 #[tauri::command]
 pub async fn generate(
     app: AppHandle,
     state: State<'_, AppState>,
     input: String,
+    gen_id: u64,
     forced_provider: Option<String>,
 ) -> AppResult<GenerationResult> {
     let input = input.trim().to_string();
     if input.is_empty() {
         return Err(AppError::Other("Type something to generate.".into()));
     }
+
+    state.current_gen.store(gen_id, Ordering::SeqCst);
 
     // Pull config up front (don't hold the settings lock across await).
     let (base_url, model) = {
@@ -35,6 +57,9 @@ pub async fn generate(
             "No model configured. Set a provider and model in Settings.".into(),
         ));
     }
+    // Defense-in-depth: even a hand-edited settings.json can't send the key
+    // over plaintext HTTP to a public host.
+    settings_store::validate_base_url(&base_url)?;
     let api_key = secrets::get_api_key()?; // -> NoApiKey if unset
     let tz = state.resolved_timezone();
 
@@ -55,9 +80,22 @@ pub async fn generate(
 
     // Stream generation, forwarding each token to the popup.
     let sink = app.clone();
-    let raw = stream_chat(&state.http, &cfg, messages, |delta| {
-        let _ = sink.emit_to(popup::POPUP_LABEL, EVT_GEN_CHUNK, delta);
-    })
+    let raw = stream_chat(
+        &state.http,
+        &cfg,
+        messages,
+        |delta| {
+            let _ = sink.emit_to(
+                popup::POPUP_LABEL,
+                EVT_GEN_CHUNK,
+                GenChunk {
+                    id: gen_id,
+                    delta: delta.to_string(),
+                },
+            );
+        },
+        || state.current_gen.load(Ordering::SeqCst) != gen_id,
+    )
     .await?;
 
     // Parse + PROVE (actually runs; never faked).
@@ -114,6 +152,8 @@ pub async fn accept_and_insert(
 
 #[tauri::command]
 pub fn cancel_popup(app: AppHandle, state: State<'_, AppState>) -> AppResult<()> {
+    // Abort any in-flight generation (0 never matches a real gen id).
+    state.current_gen.store(0, Ordering::SeqCst);
     popup::hide(&app);
     // Best-effort: hand focus back to where it came from.
     if let Some(h) = state.original_focus.lock().unwrap().as_ref() {
@@ -130,9 +170,13 @@ pub fn get_settings(state: State<'_, AppState>) -> Settings {
 #[tauri::command]
 pub fn save_settings(
     app: AppHandle,
+    window: tauri::Window,
     state: State<'_, AppState>,
     settings: Settings,
 ) -> AppResult<()> {
+    require_settings_window(&window)?;
+    settings_store::validate_base_url(&settings.base_url)?;
+
     let old_hotkey = state.settings.lock().unwrap().hotkey.clone();
     settings_store::save(&state.config_dir, &settings)?;
 
@@ -160,23 +204,32 @@ pub fn has_api_key() -> bool {
 }
 
 #[tauri::command]
-pub fn save_api_key(key: String) -> AppResult<()> {
+pub fn save_api_key(window: tauri::Window, key: String) -> AppResult<()> {
+    require_settings_window(&window)?;
     secrets::set_api_key(&key)
 }
 
 #[tauri::command]
-pub fn delete_api_key() -> AppResult<()> {
+pub fn delete_api_key(window: tauri::Window) -> AppResult<()> {
+    require_settings_window(&window)?;
     secrets::delete_api_key()
 }
 
+/// Async on purpose: window creation from a synchronous command handler is a
+/// documented deadlock on Windows (the command blocks the main thread the
+/// build needs). The tray menu uses [`open_settings_impl`] directly.
 #[tauri::command]
-pub fn open_settings_window(app: AppHandle) -> AppResult<()> {
+pub async fn open_settings_window(app: AppHandle) -> AppResult<()> {
+    open_settings_impl(&app)
+}
+
+pub fn open_settings_impl(app: &AppHandle) -> AppResult<()> {
     if let Some(win) = app.get_webview_window("settings") {
         let _ = win.show();
         let _ = win.set_focus();
         return Ok(());
     }
-    WebviewWindowBuilder::new(&app, "settings", WebviewUrl::App("index.html".into()))
+    WebviewWindowBuilder::new(app, "settings", WebviewUrl::App("index.html".into()))
         .title("Attest Settings")
         .inner_size(680.0, 660.0)
         .min_inner_size(520.0, 480.0)

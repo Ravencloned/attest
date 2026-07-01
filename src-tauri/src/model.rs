@@ -120,10 +120,22 @@ pub struct GenerationResult {
     pub raw: Option<String>,
 }
 
+/// Wire payload for a streamed generation token. The id lets the popup drop
+/// chunks from a superseded/cancelled generation instead of rendering them.
+#[derive(Debug, Clone, Serialize)]
+pub struct GenChunk {
+    pub id: u64,
+    pub delta: String,
+}
+
 /// User-facing settings, persisted as JSON in the app config dir.
 /// The API key is NOT here — it lives in the OS keychain.
+///
+/// `#[serde(default)]` field-fills from `Default`, so a settings.json written
+/// by an older (or newer) version — or a hand-edited partial one — loads with
+/// defaults for whatever is missing instead of silently wiping everything.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     pub hotkey: String,
     pub base_url: String,

@@ -2,7 +2,9 @@
 name = "attest"
 version = "0.1.0"
 description = "Turn plain English into the exact dev artifact you need — and prove it's correct before inserting it at your cursor."
-authors = ["Attest"]
+authors = ["Yash Nautiyal"]
+license = "MIT"
+repository = "https://github.com/yashnautiyal/attest"
 edition = "2021"
 rust-version = "1.77"
 
@@ -24,6 +26,8 @@ thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
 futures-util = "0.3"
+# Base-URL validation (already in the tree via reqwest).
+url = "2"
 
 # Secret storage (OS keychain) — API keys never touch disk in plaintext.
 keyring = { version = "3", features = ["windows-native", "apple-native", "sync-secret-service"] }
@@ -45,6 +49,9 @@ windows = { version = "0.58", features = [
   "Win32_Foundation",
   "Win32_UI_WindowsAndMessaging",
   "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_System_DataExchange",
+  "Win32_System_Threading",
+  "Win32_Security",
 ] }
 
 [profile.release]

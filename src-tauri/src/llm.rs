@@ -42,18 +42,44 @@ fn endpoint(base_url: &str) -> String {
 }
 
 /// Stream a chat completion. `on_delta` is called with each token chunk as it
-/// arrives. Returns the full accumulated content string on success.
+/// arrives; `should_abort` is polled between network reads so a superseded or
+/// cancelled generation stops consuming the connection. Returns the full
+/// accumulated content string on success.
 pub async fn stream_chat(
     client: &reqwest::Client,
     cfg: &ChatConfig,
     messages: Vec<Message>,
     mut on_delta: impl FnMut(&str),
+    mut should_abort: impl FnMut() -> bool,
 ) -> AppResult<String> {
     // First attempt requests JSON mode; if the provider/model rejects it with a
-    // 400 we retry once without it (the prompt still asks for JSON).
-    match do_stream(client, cfg, &messages, true, &mut on_delta).await {
-        Err(AppError::ProviderUnavailable(msg)) if msg.starts_with("400") => {
-            do_stream(client, cfg, &messages, false, &mut on_delta).await
+    // 400 we retry once without it (the prompt still asks for JSON) — but only
+    // if nothing has streamed to the UI yet, so the popup never shows the same
+    // tokens twice.
+    let mut emitted = false;
+    let first = do_stream(
+        client,
+        cfg,
+        &messages,
+        true,
+        &mut |d| {
+            emitted = true;
+            on_delta(d)
+        },
+        &mut should_abort,
+    )
+    .await;
+    match first {
+        Err(AppError::ProviderUnavailable(msg)) if msg.starts_with("400") && !emitted => {
+            do_stream(
+                client,
+                cfg,
+                &messages,
+                false,
+                &mut on_delta,
+                &mut should_abort,
+            )
+            .await
         }
         other => other,
     }
@@ -65,6 +91,7 @@ async fn do_stream(
     messages: &[Message],
     json_mode: bool,
     on_delta: &mut impl FnMut(&str),
+    should_abort: &mut impl FnMut() -> bool,
 ) -> AppResult<String> {
     let mut body = json!({
         "model": cfg.model,
@@ -96,45 +123,87 @@ async fn do_stream(
     }
 
     let mut stream = resp.bytes_stream();
-    let mut buf = String::new();
+    // Buffer BYTES, not text: a network chunk can split a multi-byte UTF-8
+    // character, and converting per-chunk would corrupt it. '\n' is ASCII, so
+    // slicing at newlines always lands on a character boundary.
+    let mut buf: Vec<u8> = Vec::new();
     let mut full = String::new();
 
     while let Some(chunk) = stream.next().await {
-        let bytes = chunk.map_err(AppError::from)?;
-        buf.push_str(&String::from_utf8_lossy(&bytes));
+        if should_abort() {
+            return Err(AppError::Cancelled);
+        }
+        buf.extend_from_slice(&chunk.map_err(AppError::from)?);
 
         // Process complete lines; keep any trailing partial line in `buf`.
-        while let Some(nl) = buf.find('\n') {
-            let line = buf[..nl].trim().to_string();
-            buf.drain(..=nl);
-            if line.is_empty() {
-                continue;
-            }
-            let payload = line.strip_prefix("data:").map(str::trim).unwrap_or(&line);
-            if payload == "[DONE]" {
-                return Ok(full);
-            }
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(payload) {
-                if let Some(delta) = v["choices"][0]["delta"]["content"].as_str() {
-                    if !delta.is_empty() {
-                        full.push_str(delta);
-                        on_delta(delta);
-                    }
-                }
-                // Some providers report errors inline in the stream.
-                if let Some(err) = v["error"]["message"].as_str() {
-                    return Err(AppError::ProviderUnavailable(err.to_string()));
-                }
+        while let Some(nl) = buf.iter().position(|&b| b == b'\n') {
+            let line_bytes: Vec<u8> = buf.drain(..=nl).collect();
+            let line = String::from_utf8_lossy(&line_bytes);
+            match handle_line(line.trim(), &mut full, on_delta)? {
+                LineOutcome::Done => return finish(full),
+                LineOutcome::Continue => {}
             }
         }
     }
 
+    // Flush whatever came after the last newline — a final frame without a
+    // trailing '\n', or an entire non-SSE JSON body from a server that ignored
+    // `stream: true`.
+    if !buf.is_empty() {
+        let tail = String::from_utf8_lossy(&buf).to_string();
+        handle_line(tail.trim(), &mut full, on_delta)?;
+    }
+
+    finish(full)
+}
+
+fn finish(full: String) -> AppResult<String> {
     if full.trim().is_empty() {
         return Err(AppError::MalformedOutput(
             "the model returned an empty response".into(),
         ));
     }
     Ok(full)
+}
+
+enum LineOutcome {
+    Done,
+    Continue,
+}
+
+/// Handle one SSE line (or a whole non-streamed body): strip the `data:`
+/// prefix, detect `[DONE]`, accumulate `delta.content` — or, for servers that
+/// answer a stream request with a plain completion, `message.content` — and
+/// surface inline stream errors.
+fn handle_line(
+    line: &str,
+    full: &mut String,
+    on_delta: &mut impl FnMut(&str),
+) -> AppResult<LineOutcome> {
+    if line.is_empty() {
+        return Ok(LineOutcome::Continue);
+    }
+    let payload = line.strip_prefix("data:").map(str::trim).unwrap_or(line);
+    if payload == "[DONE]" {
+        return Ok(LineOutcome::Done);
+    }
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(payload) {
+        let choice = &v["choices"][0];
+        let content = choice["delta"]["content"]
+            .as_str()
+            .or_else(|| choice["message"]["content"].as_str());
+        if let Some(delta) = content {
+            if !delta.is_empty() {
+                full.push_str(delta);
+                on_delta(delta);
+            }
+        }
+        // Some providers report errors inline in the stream.
+        if let Some(err) = v["error"]["message"].as_str() {
+            return Err(AppError::ProviderUnavailable(err.to_string()));
+        }
+    }
+    Ok(LineOutcome::Continue)
 }
 
 /// Extract a JSON object from model output that may be wrapped in prose or
@@ -154,16 +223,85 @@ pub fn extract_json(raw: &str) -> AppResult<serde_json::Value> {
     if let Ok(v) = serde_json::from_str::<serde_json::Value>(cleaned) {
         return Ok(v);
     }
-    // Last resort: grab the outermost {...}.
-    if let (Some(start), Some(end)) = (cleaned.find('{'), cleaned.rfind('}')) {
-        if end > start {
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&cleaned[start..=end]) {
-                return Ok(v);
-            }
-        }
+    // Last resort: find a balanced {...} anywhere in the text. Tracking string
+    // state means a '{' inside surrounding prose or inside a JSON string can't
+    // derail the match.
+    if let Some(v) = find_balanced_object(cleaned) {
+        return Ok(v);
     }
     Err(AppError::MalformedOutput(format!(
         "expected a JSON object, got: {}",
         raw.chars().take(160).collect::<String>()
     )))
+}
+
+/// Try each '{' as a candidate object start; return the first balanced span
+/// that parses as JSON.
+fn find_balanced_object(s: &str) -> Option<serde_json::Value> {
+    let bytes = s.as_bytes();
+    let mut start_at = 0;
+    while let Some(rel) = s[start_at..].find('{') {
+        let start = start_at + rel;
+        let mut depth = 0usize;
+        let mut in_string = false;
+        let mut escaped = false;
+        for (i, &b) in bytes.iter().enumerate().skip(start) {
+            if in_string {
+                if escaped {
+                    escaped = false;
+                } else if b == b'\\' {
+                    escaped = true;
+                } else if b == b'"' {
+                    in_string = false;
+                }
+                continue;
+            }
+            match b {
+                b'"' => in_string = true,
+                b'{' => depth += 1,
+                b'}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        if let Ok(v) = serde_json::from_str(&s[start..=i]) {
+                            return Some(v);
+                        }
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        start_at = start + 1;
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_plain_json() {
+        let v = extract_json(r#"{"cron": "0 18 * * 1-5"}"#).unwrap();
+        assert_eq!(v["cron"], "0 18 * * 1-5");
+    }
+
+    #[test]
+    fn extracts_fenced_json() {
+        let v = extract_json("```json\n{\"cron\": \"* * * * *\"}\n```").unwrap();
+        assert_eq!(v["cron"], "* * * * *");
+    }
+
+    #[test]
+    fn extracts_json_after_prose_containing_brace() {
+        let raw = "Sure! The shape {cron: ...} you asked for: {\"cron\": \"0 0 * * *\", \"note\": \"a } inside\"} hope that helps";
+        let v = extract_json(raw).unwrap();
+        assert_eq!(v["cron"], "0 0 * * *");
+        assert_eq!(v["note"], "a } inside");
+    }
+
+    #[test]
+    fn rejects_no_json() {
+        assert!(extract_json("no json here").is_err());
+    }
 }

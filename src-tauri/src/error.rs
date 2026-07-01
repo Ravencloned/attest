@@ -33,6 +33,9 @@ pub enum AppError {
     #[error("Couldn't insert the text into the target app: {0}")]
     Insert(String),
 
+    #[error("Generation cancelled.")]
+    Cancelled,
+
     #[error("{0}")]
     Other(String),
 }
@@ -49,6 +52,7 @@ impl AppError {
             AppError::Keychain(_) => "keychain",
             AppError::Settings(_) => "settings",
             AppError::Insert(_) => "insert",
+            AppError::Cancelled => "cancelled",
             AppError::Other(_) => "unknown",
         }
     }

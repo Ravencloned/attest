@@ -3,6 +3,7 @@
 use crate::model::Settings;
 use crate::platform::FocusHandle;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicU64;
 use std::sync::Mutex;
 use std::time::Instant;
 
@@ -12,6 +13,10 @@ pub struct AppState {
     pub original_focus: Mutex<Option<FocusHandle>>,
     /// Last time the popup was shown, to debounce hotkey key-repeat.
     pub last_shown: Mutex<Option<Instant>>,
+    /// Id of the generation the popup currently cares about. A streaming
+    /// request whose id no longer matches aborts instead of wasting the
+    /// connection (and its chunks are dropped by the frontend). 0 = none.
+    pub current_gen: AtomicU64,
     pub http: reqwest::Client,
     pub config_dir: PathBuf,
 }
@@ -27,6 +32,7 @@ impl AppState {
             settings: Mutex::new(settings),
             original_focus: Mutex::new(None),
             last_shown: Mutex::new(None),
+            current_gen: AtomicU64::new(0),
             http,
             config_dir,
         }

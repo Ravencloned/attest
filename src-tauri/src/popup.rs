@@ -10,9 +10,27 @@ pub const EVT_POPUP_SHOWN: &str = "attest://popup-shown";
 /// Capture the currently-focused window, then position and show the popup at
 /// the cursor. Called from the global-hotkey handler.
 pub fn show_at_cursor(app: &AppHandle) {
-    // Debounce OS key-repeat so holding the hotkey doesn't re-trigger.
+    show_at_cursor_impl(app, true);
+}
+
+/// Show the popup from the tray menu. The foreground window at that moment is
+/// the taskbar/shell — NOT something the user wants text typed into — so we
+/// deliberately clear the insertion target; Accept then falls back to the
+/// clipboard notice instead of typing into the taskbar.
+pub fn show_from_tray(app: &AppHandle) {
+    show_at_cursor_impl(app, false);
+}
+
+fn show_at_cursor_impl(app: &AppHandle, capture_target: bool) {
+    // Capture BEFORE any window work so we never record our own popup.
     let prior = platform::capture_focus();
+
+    let Some(win) = app.get_webview_window(POPUP_LABEL) else {
+        return;
+    };
+
     if let Some(state) = app.try_state::<AppState>() {
+        // Debounce OS key-repeat so holding the hotkey doesn't re-trigger.
         {
             let mut last = state.last_shown.lock().unwrap();
             if let Some(t) = *last {
@@ -22,33 +40,49 @@ pub fn show_at_cursor(app: &AppHandle) {
             }
             *last = Some(std::time::Instant::now());
         }
-        // 1) Record what was focused BEFORE we steal focus — but only if the
-        // popup isn't already up, otherwise we'd capture our own window as the
-        // insertion target.
-        let already_visible = app
-            .get_webview_window(POPUP_LABEL)
-            .and_then(|w| w.is_visible().ok())
-            .unwrap_or(false);
-        if !already_visible {
-            *state.original_focus.lock().unwrap() = prior;
+
+        if capture_target {
+            // Record the insertion target. If the captured foreground window
+            // is our own popup (it was already open and focused), keep the
+            // previous target; in every other case `prior` is the real one —
+            // including when the popup is open but the user has since clicked
+            // into a different app.
+            let prior_is_popup = matches!(
+                (prior, popup_handle(&win)),
+                (Some(p), Some(own)) if p == own
+            );
+            if !prior_is_popup {
+                *state.original_focus.lock().unwrap() = prior;
+            }
+        } else {
+            *state.original_focus.lock().unwrap() = None;
         }
     }
 
-    let Some(win) = app.get_webview_window(POPUP_LABEL) else {
-        return;
-    };
-
-    // 2) Position near the cursor, clamped to the monitor.
+    // Position near the cursor, clamped so the popup stays fully on-screen
+    // even after it grows to its maximum height.
     if let Some((cx, cy)) = platform::cursor_position() {
         if let Some(pos) = clamp_to_monitor(&win, cx, cy) {
             let _ = win.set_position(pos);
         }
     }
 
-    // 3) Show + focus, and tell the frontend to reset for a fresh query.
+    // Show + focus, and tell the frontend to reset for a fresh query.
     let _ = win.show();
     let _ = win.set_focus();
     let _ = win.emit_to(POPUP_LABEL, EVT_POPUP_SHOWN, ());
+}
+
+/// The popup's own OS window handle, for comparing against the captured
+/// foreground window.
+#[cfg(windows)]
+fn popup_handle(win: &tauri::WebviewWindow) -> Option<platform::FocusHandle> {
+    win.hwnd().ok().map(|h| platform::FocusHandle(h.0 as isize))
+}
+
+#[cfg(not(windows))]
+fn popup_handle(_win: &tauri::WebviewWindow) -> Option<platform::FocusHandle> {
+    None
 }
 
 pub fn hide(app: &AppHandle) {
@@ -67,8 +101,47 @@ pub fn reveal(app: &AppHandle) {
     }
 }
 
+/// Slide the popup back inside its monitor's work area using its CURRENT size.
+/// Called whenever the frontend autosize grows the window, so expansion can
+/// never push the Accept button off-screen.
+pub fn reclamp(win: &tauri::WebviewWindow) {
+    let (Ok(pos), Ok(size)) = (win.outer_position(), win.outer_size()) else {
+        return;
+    };
+    let Some((min_x, min_y, max_x, max_y)) = monitor_bounds(win, pos.x, pos.y) else {
+        return;
+    };
+    let (w, h) = (size.width as i32, size.height as i32);
+    let x = pos.x.clamp(min_x, (max_x - w).max(min_x));
+    let y = pos.y.clamp(min_y, (max_y - h).max(min_y));
+    if x != pos.x || y != pos.y {
+        let _ = win.set_position(PhysicalPosition::new(x, y));
+    }
+}
+
+/// The work area (screen minus taskbar/dock) of the monitor containing the
+/// given point, in physical pixels.
+fn monitor_bounds(win: &tauri::WebviewWindow, x: i32, y: i32) -> Option<(i32, i32, i32, i32)> {
+    let monitor = win
+        .monitor_from_point(x as f64, y as f64)
+        .ok()
+        .flatten()
+        .or_else(|| win.current_monitor().ok().flatten())
+        .or_else(|| win.primary_monitor().ok().flatten())?;
+    let wa = monitor.work_area();
+    Some((
+        wa.position.x,
+        wa.position.y,
+        wa.position.x + wa.size.width as i32,
+        wa.position.y + wa.size.height as i32,
+    ))
+}
+
 /// Place the popup just below-right of the cursor, nudged back on-screen so it
-/// is always fully visible. Works in physical pixels to avoid DPI mismatch.
+/// is always fully visible at its CURRENT size. As the popup grows (autosize),
+/// [`reclamp`] runs on every resize and slides it back inside the work area, so
+/// the proof panel and Accept button can never end up off-screen. Works in
+/// physical pixels to avoid DPI mismatch.
 fn clamp_to_monitor(
     win: &tauri::WebviewWindow,
     cursor_x: i32,
@@ -77,22 +150,9 @@ fn clamp_to_monitor(
     let size = win.outer_size().ok()?;
     let (w, h) = (size.width as i32, size.height as i32);
 
-    let monitor = win
-        .monitor_from_point(cursor_x as f64, cursor_y as f64)
-        .ok()
-        .flatten()
-        .or_else(|| win.current_monitor().ok().flatten())
-        .or_else(|| win.primary_monitor().ok().flatten());
-
-    let (min_x, min_y, max_x, max_y) = match monitor {
-        Some(m) => {
-            let mp = m.position();
-            let ms = m.size();
-            (mp.x, mp.y, mp.x + ms.width as i32, mp.y + ms.height as i32)
-        }
+    let (min_x, min_y, max_x, max_y) = monitor_bounds(win, cursor_x, cursor_y)
         // No monitor info: don't clamp, just offset.
-        None => (i32::MIN / 2, i32::MIN / 2, i32::MAX / 2, i32::MAX / 2),
-    };
+        .unwrap_or((i32::MIN / 2, i32::MIN / 2, i32::MAX / 2, i32::MAX / 2));
 
     let mut x = cursor_x + 12;
     let mut y = cursor_y + 18;
