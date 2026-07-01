@@ -18,10 +18,9 @@ pub fn load(config_dir: &Path) -> Settings {
 }
 
 pub fn save(config_dir: &Path, settings: &Settings) -> AppResult<()> {
-    std::fs::create_dir_all(config_dir)
-        .map_err(|e| AppError::Settings(e.to_string()))?;
-    let json = serde_json::to_string_pretty(settings)
-        .map_err(|e| AppError::Settings(e.to_string()))?;
+    std::fs::create_dir_all(config_dir).map_err(|e| AppError::Settings(e.to_string()))?;
+    let json =
+        serde_json::to_string_pretty(settings).map_err(|e| AppError::Settings(e.to_string()))?;
     std::fs::write(settings_path(config_dir), json)
         .map_err(|e| AppError::Settings(e.to_string()))?;
     Ok(())

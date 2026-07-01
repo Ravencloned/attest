@@ -150,7 +150,9 @@ fn paste_fallback(text: &str, primary_err: &AppError) -> AppResult<InsertOutcome
     Ok(InsertOutcome {
         method: "clipboard".into(),
         restored_clipboard: false,
-        message: "Couldn't insert automatically — copied to your clipboard, press Ctrl/Cmd+V to paste.".into(),
+        message:
+            "Couldn't insert automatically — copied to your clipboard, press Ctrl/Cmd+V to paste."
+                .into(),
     })
 }
 

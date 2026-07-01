@@ -1,0 +1,71 @@
+# Contributing to Attest
+
+Thanks for your interest! Attest is young and contributions of every size are
+welcome — bug reports, docs fixes, new proof providers, platform work.
+
+## Ground rules (the soul of the project)
+
+Attest's one promise is that **proof is never faked**. Every provider must
+*actually run or evaluate* its artifact to produce the proof panel. If a result
+can't be proven, it must be shown as **unverified** — never dressed up as
+proven. PRs that weaken this (mock proofs, "should be fine" heuristics
+presented as verification) won't be merged, no matter how nice the rest is.
+
+Two more non-negotiables:
+
+- **No LLM output is ever executed in a shell.** Proof engines are in-process
+  evaluators (cron computation, regex matching, …), never `sh -c`.
+- **Secrets never touch disk or logs.** API keys live in the OS keychain only.
+
+## Dev setup
+
+Prerequisites are in the [README](README.md#requirements). Then:
+
+```bash
+npm install
+npm start        # tauri dev — compiles the Rust core and launches the app
+```
+
+Useful checks before you push (CI runs all of these):
+
+```bash
+npx tsc --noEmit                                  # frontend types
+npm run build                                     # frontend build
+cargo fmt --check    --manifest-path src-tauri/Cargo.toml
+cargo clippy         --manifest-path src-tauri/Cargo.toml -- -D warnings
+cargo test           --manifest-path src-tauri/Cargo.toml
+```
+
+## Adding a proof provider (regex, jq, git, …)
+
+This is the most valuable kind of contribution. A provider is one file in
+`src-tauri/src/providers/` implementing the `Provider` trait, plus one line in
+`registry()`:
+
+1. `id()` — stable id, also the explicit prefix users type (`re:`, `jq:`).
+2. `detect()` — confidence score for prefix-less routing.
+3. `build_messages()` — the prompt. Ask for strict JSON with an exact shape.
+4. `parse()` — turn model JSON into an `Artifact` (use `llm::extract_json`).
+5. `prove()` — **actually evaluate the artifact** and return a `Proof`.
+   Return `Proof::unverified(..)` for anything you can't genuinely verify.
+
+Add unit tests for `prove()` covering: a valid artifact, an invalid one, and
+at least one adversarial case (e.g. an expression that parses but never fires).
+
+## Pull requests
+
+- Keep PRs focused; separate refactors from behavior changes.
+- Every behavior change needs a test where the code is testable (proof engines
+  always are).
+- Describe how you *manually* verified the end-to-end flow (hotkey → generate
+  → proof → insert) on your OS.
+
+## Reporting bugs
+
+Please include your OS + version, the provider/model you used, what you typed,
+what the proof panel showed, and what you expected. Never paste your API key.
+
+## Security
+
+See [SECURITY.md](SECURITY.md) — please don't open public issues for
+vulnerabilities.

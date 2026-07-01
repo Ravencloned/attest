@@ -47,7 +47,11 @@ pub async fn generate(
         .ok_or(AppError::NoProvider)?;
 
     let messages = provider.build_messages(&route.cleaned_input, &tz);
-    let cfg = ChatConfig { base_url, model, api_key };
+    let cfg = ChatConfig {
+        base_url,
+        model,
+        api_key,
+    };
 
     // Stream generation, forwarding each token to the popup.
     let sink = app.clone();
@@ -80,10 +84,9 @@ pub async fn accept_and_insert(
     // Hide first so focus can return to the target app.
     popup::hide(&app);
     // Do the OS-level work off the UI thread (it sleeps briefly).
-    let joined = tauri::async_runtime::spawn_blocking(move || {
-        platform::insert_text(handle.as_ref(), &text)
-    })
-    .await;
+    let joined =
+        tauri::async_runtime::spawn_blocking(move || platform::insert_text(handle.as_ref(), &text))
+            .await;
 
     match joined {
         // Insertion succeeded by typing/paste — the popup stays hidden.
@@ -102,7 +105,9 @@ pub async fn accept_and_insert(
         }
         Err(join_err) => {
             popup::reveal(&app);
-            Err(AppError::Insert(format!("insertion task failed: {join_err}")))
+            Err(AppError::Insert(format!(
+                "insertion task failed: {join_err}"
+            )))
         }
     }
 }

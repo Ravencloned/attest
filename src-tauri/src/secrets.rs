@@ -21,7 +21,9 @@ pub fn get_api_key() -> AppResult<String> {
 }
 
 pub fn has_api_key() -> bool {
-    matches!(entry().and_then(|e| e.get_password().map_err(AppError::from)), Ok(_))
+    entry()
+        .and_then(|e| e.get_password().map_err(AppError::from))
+        .is_ok()
 }
 
 pub fn set_api_key(key: &str) -> AppResult<()> {

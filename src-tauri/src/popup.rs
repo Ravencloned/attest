@@ -88,12 +88,7 @@ fn clamp_to_monitor(
         Some(m) => {
             let mp = m.position();
             let ms = m.size();
-            (
-                mp.x,
-                mp.y,
-                mp.x + ms.width as i32,
-                mp.y + ms.height as i32,
-            )
+            (mp.x, mp.y, mp.x + ms.width as i32, mp.y + ms.height as i32)
         }
         // No monitor info: don't clamp, just offset.
         None => (i32::MIN / 2, i32::MIN / 2, i32::MAX / 2, i32::MAX / 2),

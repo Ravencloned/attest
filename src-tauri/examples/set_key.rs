@@ -19,7 +19,9 @@ fn main() {
     assert!(!key.is_empty(), "no key provided on stdin");
 
     let entry = Entry::new("app.attest.desktop", "llm_api_key").expect("keyring entry");
-    entry.set_password(key).expect("failed to store key in keychain");
+    entry
+        .set_password(key)
+        .expect("failed to store key in keychain");
 
     // Never print the key itself.
     println!("Stored a {}-char API key in the OS keychain.", key.len());

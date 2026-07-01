@@ -23,12 +23,19 @@ impl Provider for CronProvider {
     fn detect(&self, input: &str) -> f32 {
         let s = input.to_ascii_lowercase();
         let strong = [
-            "every", "daily", "weekly", "hourly", "midnight", "cron",
-            "each ", "am", "pm", "o'clock", "schedule",
+            "every", "daily", "weekly", "hourly", "midnight", "cron", "each ", "am", "pm",
+            "o'clock", "schedule",
         ];
         let days = [
-            "monday", "tuesday", "wednesday", "thursday", "friday",
-            "saturday", "sunday", "weekday", "weekend",
+            "monday",
+            "tuesday",
+            "wednesday",
+            "thursday",
+            "friday",
+            "saturday",
+            "sunday",
+            "weekday",
+            "weekend",
         ];
         let mut score: f32 = 0.2; // Phase-1 baseline: cron is the only provider.
         if strong.iter().any(|k| s.contains(k)) {
@@ -71,23 +78,16 @@ Respond with ONLY a JSON object of this exact shape:\n\
             .as_str()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| {
-                AppError::MalformedOutput("model output had no `cron` field".into())
-            })?;
+            .ok_or_else(|| AppError::MalformedOutput("model output had no `cron` field".into()))?;
         let timezone = v["timezone"]
             .as_str()
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or(tz)
             .to_string();
-        let explanation = v["explanation"]
-            .as_str()
-            .unwrap_or("")
-            .trim()
-            .to_string();
+        let explanation = v["explanation"].as_str().unwrap_or("").trim().to_string();
 
-        Ok(Artifact::new("cron", cron, explanation)
-            .with_extra(json!({ "timezone": timezone })))
+        Ok(Artifact::new("cron", cron, explanation).with_extra(json!({ "timezone": timezone })))
     }
 
     fn prove(&self, artifact: &Artifact) -> Proof {
@@ -160,7 +160,11 @@ fn prove_cron(expr: &str, tz_name: &str) -> Proof {
 
     Proof::verified(
         "cron-next-runs",
-        format!("Next {} run{} · timezone {tz_name}", lines.len(), if lines.len() == 1 { "" } else { "s" }),
+        format!(
+            "Next {} run{} · timezone {tz_name}",
+            lines.len(),
+            if lines.len() == 1 { "" } else { "s" }
+        ),
         lines,
     )
 }

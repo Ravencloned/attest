@@ -72,7 +72,10 @@ pub fn route(
             .find(|p| p.id() == f)
             .map(|p| p.id())
             .ok_or(AppError::NoProvider)?;
-        return Ok(Route { provider_id: id, cleaned_input: input.trim().to_string() });
+        return Ok(Route {
+            provider_id: id,
+            cleaned_input: input.trim().to_string(),
+        });
     }
 
     // Explicit prefix, e.g. "cron: every friday".
@@ -101,7 +104,10 @@ pub fn route(
         }
     }
     match best {
-        Some((id, _)) => Ok(Route { provider_id: id, cleaned_input: input.trim().to_string() }),
+        Some((id, _)) => Ok(Route {
+            provider_id: id,
+            cleaned_input: input.trim().to_string(),
+        }),
         None => Err(AppError::NoProvider),
     }
 }
