@@ -38,32 +38,50 @@ impl Artifact {
     }
 }
 
-/// One line in the proof panel. `ok` drives the ✅ / ❌ / • marker.
+/// One line in the proof panel. `ok` drives the ✅ / ❌ / • marker;
+/// `level: Some("warn")` upgrades an `ok: None` note to a ⚠ warning that the
+/// UI must render distinctly (used for caveats that predict real breakage,
+/// e.g. inline regex flags being invalid in JavaScript).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProofLine {
     pub ok: Option<bool>,
     pub label: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub level: Option<String>,
 }
 
 impl ProofLine {
-    // Helpers used by upcoming providers (regex/jq/git).
-    #[allow(dead_code)]
+    /// A neutral note line (`•`), e.g. naming the proving engine.
     pub fn info(label: impl Into<String>, detail: impl Into<String>) -> Self {
         Self {
             ok: None,
             label: label.into(),
             detail: Some(detail.into()),
+            level: None,
         }
     }
 
+    /// A warning line (`⚠`) — for honest caveats the user must not miss.
+    #[allow(dead_code)]
+    pub fn warn(label: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self {
+            ok: None,
+            label: label.into(),
+            detail: Some(detail.into()),
+            level: Some("warn".into()),
+        }
+    }
+
+    // Kept for future providers.
     #[allow(dead_code)]
     pub fn plain(label: impl Into<String>) -> Self {
         Self {
             ok: None,
             label: label.into(),
             detail: None,
+            level: None,
         }
     }
 }
@@ -157,6 +175,18 @@ impl Default for Settings {
             timezone: String::new(),
         }
     }
+}
+
+/// Registry-derived provider metadata for the popup UI (badge, example
+/// chips, prefix detection) — so adding a provider stays "one file plus one
+/// registry line" with no hardcoded frontend mirror.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderMeta {
+    pub id: String,
+    pub aliases: Vec<String>,
+    pub hint: String,
+    pub example: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

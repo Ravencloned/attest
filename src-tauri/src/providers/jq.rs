@@ -40,6 +40,14 @@ impl Provider for JqProvider {
         "jq"
     }
 
+    fn hint(&self) -> &'static str {
+        "jq filter"
+    }
+
+    fn example(&self) -> &'static str {
+        "jq: get all user names from this json"
+    }
+
     fn detect(&self, input: &str) -> f32 {
         let s = input.to_ascii_lowercase();
         // Short tokens ("key", "get", "pm") must match whole words or they'd
@@ -390,6 +398,7 @@ fn prove_jq_with_budget(
     for i in 0..rows {
         lines.push(match (expected.get(i), got.get(i)) {
             (Some(e), Some(g)) if json_eq(e, g) => ProofLine {
+                level: None,
                 ok: Some(true),
                 label: truncate(&g.to_string(), MAX_LINE),
                 detail: None,
@@ -397,6 +406,7 @@ fn prove_jq_with_budget(
             (Some(e), Some(g)) => {
                 mismatched += 1;
                 ProofLine {
+                    level: None,
                     ok: Some(false),
                     label: format!("got {}", truncate(&g.to_string(), MAX_LINE)),
                     detail: Some(format!("expected {}", truncate(&e.to_string(), MAX_LINE))),
@@ -405,6 +415,7 @@ fn prove_jq_with_budget(
             (Some(e), None) => {
                 mismatched += 1;
                 ProofLine {
+                    level: None,
                     ok: Some(false),
                     label: "missing output".into(),
                     detail: Some(format!("expected {}", truncate(&e.to_string(), MAX_LINE))),
@@ -413,6 +424,7 @@ fn prove_jq_with_budget(
             (None, Some(g)) => {
                 mismatched += 1;
                 ProofLine {
+                    level: None,
                     ok: Some(false),
                     label: format!(
                         "unexpected extra output {}",

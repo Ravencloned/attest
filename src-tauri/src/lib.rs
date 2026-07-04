@@ -114,6 +114,7 @@ pub fn run() {
             commands::get_settings,
             commands::save_settings,
             commands::key_status,
+            commands::providers_meta,
             commands::save_api_key,
             commands::delete_api_key,
             commands::open_settings_window,

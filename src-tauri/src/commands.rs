@@ -3,7 +3,7 @@
 use crate::error::{AppError, AppResult};
 use crate::llm::{stream_chat, ChatConfig};
 use crate::model::{
-    Artifact, GenChunk, GenerationResult, InsertOutcome, KeyStatus, Proof, Settings,
+    Artifact, GenChunk, GenerationResult, InsertOutcome, KeyStatus, Proof, ProviderMeta, Settings,
 };
 use crate::popup;
 use crate::providers::{registry, route, Provider};
@@ -283,6 +283,22 @@ pub fn save_settings(
     Ok(())
 }
 
+/// Registry-derived provider metadata so the popup's badge, example chips
+/// and prefix detection stay in lockstep with what is actually registered —
+/// adding a provider never requires a hardcoded frontend mirror.
+#[tauri::command]
+pub fn providers_meta() -> Vec<ProviderMeta> {
+    registry()
+        .iter()
+        .map(|p| ProviderMeta {
+            id: p.id().to_string(),
+            aliases: p.aliases().iter().map(|a| a.to_string()).collect(),
+            hint: p.hint().to_string(),
+            example: p.example().to_string(),
+        })
+        .collect()
+}
+
 #[tauri::command]
 pub fn key_status() -> KeyStatus {
     secrets::key_status()
@@ -345,6 +361,14 @@ mod tests {
     }
 
     impl Provider for TimedProver {
+        fn hint(&self) -> &'static str {
+            "test"
+        }
+
+        fn example(&self) -> &'static str {
+            "test"
+        }
+
         fn id(&self) -> &'static str {
             "timed"
         }

@@ -20,6 +20,14 @@ impl Provider for CronProvider {
         "cron"
     }
 
+    fn hint(&self) -> &'static str {
+        "cron schedule"
+    }
+
+    fn example(&self) -> &'static str {
+        "every weekday at 6pm"
+    }
+
     fn detect(&self, input: &str) -> f32 {
         let s = input.to_ascii_lowercase();
         // Phrases can match as substrings; short tokens like "am"/"pm" must
@@ -220,6 +228,7 @@ fn prove_cron(expr: &str, tz_name: &str, user_tz: &str) -> Proof {
                 let human = next.format("%a %d %b %Y, %H:%M %Z").to_string();
                 let rel = humanize_delta(next.signed_duration_since(now));
                 lines.push(ProofLine {
+                    level: None,
                     ok: Some(true),
                     label: human,
                     detail: Some(rel),

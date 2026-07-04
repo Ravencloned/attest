@@ -22,7 +22,7 @@ pub enum AppError {
     MalformedOutput(String),
 
     #[error(
-        "That artifact type isn't available. Prefix your request with `cron:`, `regex:` or `jq:`."
+        "That artifact type isn't available. Prefix your request with `cron:`, `regex:`, `jq:`, `sql:` or `date:`."
     )]
     NoProvider,
 

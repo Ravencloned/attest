@@ -27,6 +27,14 @@ impl Provider for RegexProvider {
         "regex"
     }
 
+    fn hint(&self) -> &'static str {
+        "regular expression"
+    }
+
+    fn example(&self) -> &'static str {
+        "regex for emails on my domain"
+    }
+
     fn aliases(&self) -> &'static [&'static str] {
         &["re"]
     }
@@ -245,6 +253,7 @@ fn prove_regex(pattern: &str, flags: &str, tests: &[TestCase]) -> Proof {
         }
         lines.push(match (t.should_match, found) {
             (true, Some(m)) => ProofLine {
+                level: None,
                 ok: Some(true),
                 label: format!("matched {}", quote(&t.text)),
                 // The span only adds information on a partial match.
@@ -252,16 +261,19 @@ fn prove_regex(pattern: &str, flags: &str, tests: &[TestCase]) -> Proof {
                     .then(|| format!("matched span: {}", quote(m.as_str()))),
             },
             (true, None) => ProofLine {
+                level: None,
                 ok: Some(false),
                 label: format!("failed to match {}", quote(&t.text)),
                 detail: Some("expected a match, found none".into()),
             },
             (false, None) => ProofLine {
+                level: None,
                 ok: Some(true),
                 label: format!("correctly rejected {}", quote(&t.text)),
                 detail: None,
             },
             (false, Some(m)) => ProofLine {
+                level: None,
                 ok: Some(false),
                 label: format!("wrongly matched {}", quote(&t.text)),
                 detail: Some(format!(

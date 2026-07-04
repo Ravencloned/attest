@@ -8,8 +8,10 @@
 //! must ACTUALLY run/validate — never fake it.
 
 pub mod cron;
+pub mod datefmt;
 pub mod jq;
 pub mod regex;
+pub mod sql;
 
 use std::sync::OnceLock;
 
@@ -26,6 +28,13 @@ pub trait Provider: Send + Sync {
     fn aliases(&self) -> &'static [&'static str] {
         &[]
     }
+
+    /// Short human label for the artifact type, e.g. "cron schedule".
+    /// Drives the popup's provider badge; keep it under ~24 chars.
+    fn hint(&self) -> &'static str;
+
+    /// One example query, shown as a clickable chip in the popup's idle state.
+    fn example(&self) -> &'static str;
 
     /// Confidence in [0.0, 1.0] that this provider fits the input. Used for
     /// routing when no explicit prefix is given.
@@ -52,6 +61,8 @@ pub fn registry() -> &'static [Box<dyn Provider>] {
             Box::new(cron::CronProvider),
             Box::new(regex::RegexProvider),
             Box::new(jq::JqProvider),
+            Box::new(sql::SqlProvider),
+            Box::new(datefmt::DateFmtProvider),
         ]
     })
 }
@@ -246,6 +257,14 @@ mod routing_tests {
     /// just the ones registered today — pin it with a local test provider.
     struct AliasedFake;
     impl Provider for AliasedFake {
+        fn hint(&self) -> &'static str {
+            "test"
+        }
+
+        fn example(&self) -> &'static str {
+            "test"
+        }
+
         fn id(&self) -> &'static str {
             "fake"
         }

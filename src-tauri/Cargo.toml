@@ -6,7 +6,7 @@ authors = ["Yash Nautiyal"]
 license = "MIT"
 repository = "https://github.com/yashnautiyal/attest"
 edition = "2021"
-rust-version = "1.77"
+rust-version = "1.82"
 
 [lib]
 name = "attest_lib"
@@ -51,6 +51,9 @@ jaq-json = "2"
 tauri-plugin-log = "2"
 # Open provider-key URLs in the default browser from the Settings window.
 tauri-plugin-opener = "2"
+
+# SQL proof — in-memory SQLite, bundled so no system lib is needed.
+rusqlite = { version = "0.37", features = ["bundled"] }
 
 # cron proof.
 croner = "2"
