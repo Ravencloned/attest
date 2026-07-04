@@ -255,6 +255,27 @@ mod tests {
     }
 
     #[test]
+    fn proof_line_level_is_skipped_when_none_and_warn_when_warn() {
+        // `level` is additive: absent for info/plain lines (older frontends
+        // see the exact shape they always did), literally "warn" for warnings.
+        let info = ProofLine::info("engine", "jaq 2.x");
+        let v = serde_json::to_value(&info).unwrap();
+        assert!(v.get("level").is_none(), "level: None must be omitted");
+        assert_eq!(v["ok"], json!(null));
+
+        let warn = ProofLine::warn("flags", "inline flags are invalid in JavaScript");
+        let v = serde_json::to_value(&warn).unwrap();
+        assert_eq!(v["level"], json!("warn"));
+        assert_eq!(v["ok"], json!(null));
+        assert_eq!(v["label"], json!("flags"));
+
+        // And a wire payload without `level` still deserializes (default).
+        let parsed: ProofLine =
+            serde_json::from_str(r#"{"ok": true, "label": "compiles"}"#).unwrap();
+        assert!(parsed.level.is_none());
+    }
+
+    #[test]
     fn insert_outcome_is_camel_case() {
         let o = InsertOutcome {
             method: "typed".into(),

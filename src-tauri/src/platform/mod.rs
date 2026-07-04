@@ -125,20 +125,62 @@ pub fn insert_text(handle: Option<&FocusHandle>, text: &str) -> AppResult<Insert
     }
 }
 
-/// Reject text that is unsafe to synthesize as keystrokes: any C0/C1 control
-/// character (`\n` submits/executes in terminals and chat apps, `\t` moves
-/// focus, escape sequences do worse) and the Unicode line separators
-/// U+2028/U+2029. Attest artifacts are single-line; multi-line output is a
+/// Find the first character that must never appear in artifact content,
+/// wherever that content is headed (typed keystrokes, clipboard Copy, or the
+/// popup itself). This is THE rule set — `commands::generate` applies it at
+/// construction time and [`validate_insertable`] re-applies it at the OS
+/// boundary, so the two paths can never drift apart.
+///
+/// Rejected:
+/// - every C0/C1 control character (`char::is_control`): `\n` submits/executes
+///   in terminals and chat apps, `\t` moves focus, ESC starts sequences;
+/// - the Unicode line separators U+2028/U+2029 (line breaks `is_control` misses);
+/// - Trojan Source (CVE-2021-42574) bidi controls, which are category Cf and
+///   so pass `is_control`: they visually reorder text, letting a
+///   pasted artifact read innocent while containing something else;
+/// - zero-width characters, which hide content invisibly.
+///
+/// Deliberately NOT rejected: everything else — accents, CJK, emoji and all
+/// other printable Unicode are legitimate. This applies to artifact CONTENT
+/// only; explanations are never routed through it.
+pub(crate) fn unsafe_content_char(text: &str) -> Option<char> {
+    text.chars().find(|&c| {
+        c.is_control() // all C0 + DEL + C1 controls
+            || matches!(
+                c,
+                // U+2028 LINE SEPARATOR, U+2029 PARAGRAPH SEPARATOR — line
+                // breaks that is_control() (Cc only) does not catch.
+                '\u{2028}' | '\u{2029}'
+                // U+061C ARABIC LETTER MARK — implicit bidi control.
+                | '\u{061C}'
+                // U+200E LEFT-TO-RIGHT MARK, U+200F RIGHT-TO-LEFT MARK.
+                | '\u{200E}' | '\u{200F}'
+                // U+202A..U+202E LRE/RLE/PDF/LRO/RLO — bidi embeddings and
+                // overrides, the core Trojan Source reordering primitives.
+                | '\u{202A}'..='\u{202E}'
+                // U+2066..U+2069 LRI/RLI/FSI/PDI — bidi isolates.
+                | '\u{2066}'..='\u{2069}'
+                // U+200B ZERO WIDTH SPACE, U+200C ZWNJ, U+200D ZWJ —
+                // invisible; can hide or split tokens undetectably.
+                | '\u{200B}'..='\u{200D}'
+                // U+2060 WORD JOINER — invisible.
+                | '\u{2060}'
+                // U+FEFF ZERO WIDTH NO-BREAK SPACE / BOM — invisible.
+                | '\u{FEFF}'
+            )
+    })
+}
+
+/// Reject text that is unsafe to synthesize as keystrokes or hand to the
+/// clipboard — see [`unsafe_content_char`] for the (shared) rule set. Attest
+/// artifacts are single-line and visually honest; anything else is a
 /// malfunction we surface, not something we type.
 fn validate_insertable(text: &str) -> AppResult<()> {
-    if let Some(c) = text
-        .chars()
-        .find(|&c| c.is_control() || c == '\u{2028}' || c == '\u{2029}')
-    {
+    if let Some(c) = unsafe_content_char(text) {
         return Err(AppError::Insert(format!(
-            "the text contains a control character (U+{:04X}) that could trigger actions in the \
-             target app (a newline in a terminal executes). Attest artifacts are single-line; \
-             nothing was typed.",
+            "the text contains a control or invisible/directional character (U+{:04X}) that \
+             could trigger actions in the target app (a newline in a terminal executes) or hide \
+             what is really pasted. Attest artifacts are single-line; nothing was typed.",
             c as u32
         )));
     }
@@ -326,7 +368,7 @@ fn send_paste() -> AppResult<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::validate_insertable;
+    use super::{unsafe_content_char, validate_insertable};
 
     #[test]
     fn plain_single_line_text_is_insertable() {
@@ -334,6 +376,22 @@ mod tests {
         assert!(validate_insertable("^\\d{4}-\\d{2}-\\d{2}$").is_ok());
         assert!(validate_insertable(".items[] | select(.ok) // \"café\"").is_ok());
         assert!(validate_insertable("").is_ok());
+    }
+
+    #[test]
+    fn legitimate_unicode_is_never_rejected() {
+        // The deny-list targets controls and invisibles ONLY — accents, CJK,
+        // RTL letters and emoji are ordinary printable text and must pass.
+        for text in [
+            "café-crème_naïve",
+            "日本語のクエリ",
+            "SELECT '中文' FROM 표",
+            "مرحبا-שלום", // RTL scripts themselves are fine; only bidi CONTROLS are not
+            "status == \"🎉\"",
+        ] {
+            assert!(validate_insertable(text).is_ok(), "{text:?}");
+            assert_eq!(unsafe_content_char(text), None, "{text:?}");
+        }
     }
 
     #[test]
@@ -353,6 +411,51 @@ mod tests {
             let err = validate_insertable(text).unwrap_err();
             let v = serde_json::to_value(&err).unwrap();
             assert_eq!(v["code"], "insert", "{text:?}");
+        }
+    }
+
+    #[test]
+    fn trojan_source_bidi_controls_are_rejected() {
+        // CVE-2021-42574: bidi controls are category Cf, so is_control()
+        // misses them — a visually-innocent artifact could paste reordered.
+        // One probe per rejected code point.
+        for c in [
+            '\u{061C}', // ARABIC LETTER MARK
+            '\u{200E}', // LEFT-TO-RIGHT MARK
+            '\u{200F}', // RIGHT-TO-LEFT MARK
+            '\u{202A}', // LRE
+            '\u{202B}', // RLE
+            '\u{202C}', // PDF
+            '\u{202D}', // LRO
+            '\u{202E}', // RLO
+            '\u{2066}', // LRI
+            '\u{2067}', // RLI
+            '\u{2068}', // FSI
+            '\u{2069}', // PDI
+        ] {
+            let text = format!("user_{c}exe.txt");
+            assert_eq!(unsafe_content_char(&text), Some(c), "U+{:04X}", c as u32);
+            let err = validate_insertable(&text).unwrap_err();
+            let v = serde_json::to_value(&err).unwrap();
+            assert_eq!(v["code"], "insert", "U+{:04X}", c as u32);
+        }
+    }
+
+    #[test]
+    fn zero_width_characters_are_rejected() {
+        // Invisible characters can hide content or split tokens undetectably.
+        for c in [
+            '\u{200B}', // ZERO WIDTH SPACE
+            '\u{200C}', // ZERO WIDTH NON-JOINER
+            '\u{200D}', // ZERO WIDTH JOINER
+            '\u{2060}', // WORD JOINER
+            '\u{FEFF}', // ZERO WIDTH NO-BREAK SPACE / BOM
+        ] {
+            let text = format!("in{c}visible");
+            assert_eq!(unsafe_content_char(&text), Some(c), "U+{:04X}", c as u32);
+            let err = validate_insertable(&text).unwrap_err();
+            let v = serde_json::to_value(&err).unwrap();
+            assert_eq!(v["code"], "insert", "U+{:04X}", c as u32);
         }
     }
 }

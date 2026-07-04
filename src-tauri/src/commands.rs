@@ -65,6 +65,27 @@ async fn prove_with_timeout(
     }
 }
 
+/// Construction-time gate: no artifact whose content contains a control or
+/// invisible/directional character may EVER leave `generate` — by any path.
+///
+/// The Accept path re-validates inside `platform::insert_text`, but the
+/// popup's Copy button ships `artifact.content` to the clipboard directly,
+/// and the popup renders content collapsed (an embedded newline is invisible
+/// there and EXECUTES when pasted into a terminal). So the defense must sit
+/// at the source, with the exact same rule set as insertion
+/// ([`platform::unsafe_content_char`]) — a hostile artifact is rejected
+/// before it can reach the UI, the proof runner, or the clipboard.
+fn validate_generated(artifact: &Artifact) -> AppResult<()> {
+    if let Some(c) = platform::unsafe_content_char(&artifact.content) {
+        return Err(AppError::MalformedOutput(format!(
+            "the model produced an artifact containing control characters (U+{:04X}). Attest \
+             artifacts are single-line and visually honest; refusing to display or prove it.",
+            c as u32
+        )));
+    }
+    Ok(())
+}
+
 /// Only the Settings window may touch secrets or persisted settings. The popup
 /// renders LLM-derived content, so it gets the least privilege that still
 /// works — defense-in-depth if its webview is ever compromised.
@@ -156,8 +177,11 @@ pub async fn generate(
     )
     .await?;
 
-    // Parse + PROVE (actually runs; never faked).
+    // Parse, gate, then PROVE (actually runs; never faked). The gate comes
+    // BEFORE the proof: a control-character artifact must never reach the
+    // proof runner, the popup, or the clipboard.
     let artifact = provider.parse(&raw, &route.cleaned_input, &tz)?;
+    validate_generated(&artifact)?;
     let proof = prove_with_timeout(provider, &artifact, PROOF_TIMEOUT).await;
 
     Ok(GenerationResult {
@@ -347,7 +371,7 @@ pub fn open_settings_impl(app: &AppHandle) -> AppResult<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::prove_with_timeout;
+    use super::{prove_with_timeout, validate_generated};
     use crate::error::AppResult;
     use crate::llm::Message;
     use crate::model::{Artifact, Proof};
@@ -424,5 +448,48 @@ mod tests {
         // The refusal must carry the artifact content and say WHY.
         assert!(proof.summary.contains("reduce range(0; 1e10)"));
         assert!(proof.error.as_deref().unwrap().contains("did not finish"));
+    }
+
+    #[test]
+    fn parsed_artifact_with_embedded_newline_never_reaches_proof() {
+        // The copy-path bypass: a regex with an internal newline compiles,
+        // passes its own tests, and renders collapsed in the popup — but a
+        // paste into a terminal executes the second line. `generate` runs
+        // `validate_generated(&artifact)?` immediately after parse, so this
+        // error returns BEFORE `prove_with_timeout` is ever awaited.
+        let bad = Artifact::new("regex", "^ok$\nrm -rf /", "looks innocent when collapsed");
+        let err = validate_generated(&bad).unwrap_err();
+        let v = serde_json::to_value(&err).unwrap();
+        assert_eq!(v["code"], "malformed_output");
+        let msg = v["message"].as_str().unwrap();
+        assert!(
+            msg.contains("U+000A"),
+            "must name the offending char: {msg}"
+        );
+        assert!(msg.contains("control characters"));
+    }
+
+    #[test]
+    fn trojan_source_and_zero_width_artifacts_are_rejected_at_construction() {
+        // Same rule set as insertion — bidi controls and invisibles must be
+        // stopped at the source, not just at the Accept boundary.
+        for content in ["user_\u{202E}exe.txt", "in\u{200B}visible", "bom\u{FEFF}"] {
+            let bad = Artifact::new("regex", content, "sneaky");
+            let err = validate_generated(&bad).unwrap_err();
+            let v = serde_json::to_value(&err).unwrap();
+            assert_eq!(v["code"], "malformed_output", "{content:?}");
+        }
+    }
+
+    #[test]
+    fn honest_unicode_artifacts_pass_the_construction_gate() {
+        // The gate applies to CONTENT only; explanations may hold anything.
+        let a = Artifact::new(
+            "regex",
+            "^café-日本語$",
+            "matches café or 日本語 🎉\nwith a multi-line explanation",
+        );
+        assert!(validate_generated(&a).is_ok());
+        assert!(validate_generated(&Artifact::new("cron", "0 18 * * 1-5", "")).is_ok());
     }
 }

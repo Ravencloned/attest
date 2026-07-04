@@ -74,6 +74,13 @@ impl AppState {
         let http = reqwest::Client::builder()
             .connect_timeout(std::time::Duration::from_secs(10))
             .timeout(std::time::Duration::from_secs(60))
+            // SSRF hardening: `validate_base_url` gates only the INITIAL URL,
+            // and reqwest's default policy follows up to 10 redirects — a
+            // malicious provider could 3xx the completions POST (API key and
+            // all) to an arbitrary internal/plaintext host. We talk to a
+            // single fixed endpoint, so never follow redirects: a 3xx is a
+            // non-2xx response that llm.rs surfaces as a provider error.
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             // Client::default() panics on the same TLS/resolver failure anyway
             // and would silently drop our timeouts — fail loudly instead.
