@@ -2,13 +2,13 @@
 
 use crate::error::{AppError, AppResult};
 use crate::llm::{stream_chat, ChatConfig};
-use crate::model::{GenChunk, GenerationResult, InsertOutcome, Settings};
+use crate::model::{GenChunk, GenerationResult, InsertOutcome, KeyStatus, Settings};
 use crate::popup;
 use crate::providers::{registry, route};
-use crate::state::AppState;
+use crate::state::{lock_or_recover, AppState};
 use crate::{hotkey, platform, secrets, settings as settings_store};
-use std::sync::atomic::Ordering;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_log::log;
 
 const EVT_GEN_CHUNK: &str = "attest://gen-chunk";
 
@@ -28,10 +28,10 @@ fn require_settings_window(window: &tauri::Window) -> AppResult<()> {
 /// Generate an artifact for `input`, streaming tokens to the popup, then run
 /// its proof. Returns the artifact + proof together.
 ///
-/// `gen_id` is the popup's own sequence number for this request: every chunk
-/// is emitted tagged with it (so the popup can drop strays from an abandoned
-/// generation), and the stream aborts server-side as soon as a newer
-/// generation or a cancel supersedes it.
+/// `gen_id` is the popup's own sequence number for this request (monotonic,
+/// starting at 1): every chunk is emitted tagged with it (so the popup can
+/// drop strays from an abandoned generation), and the stream aborts
+/// server-side as soon as a newer generation or a cancel supersedes it.
 #[tauri::command]
 pub async fn generate(
     app: AppHandle,
@@ -45,11 +45,16 @@ pub async fn generate(
         return Err(AppError::Other("Type something to generate.".into()));
     }
 
-    state.current_gen.store(gen_id, Ordering::SeqCst);
+    // Claim ownership. If a newer generation (or a cancel) already owns the
+    // slot — e.g. this command was delayed in the IPC queue — abort without
+    // disturbing it.
+    if !state.gen.begin(gen_id) {
+        return Err(AppError::Cancelled);
+    }
 
     // Pull config up front (don't hold the settings lock across await).
     let (base_url, model) = {
-        let s = state.settings.lock().unwrap();
+        let s = lock_or_recover(&state.settings);
         (s.base_url.clone(), s.model.clone())
     };
     if base_url.trim().is_empty() || model.trim().is_empty() {
@@ -81,16 +86,20 @@ pub async fn generate(
         &cfg,
         messages,
         |delta| {
-            let _ = sink.emit_to(
+            if let Err(e) = sink.emit_to(
                 popup::POPUP_LABEL,
                 EVT_GEN_CHUNK,
                 GenChunk {
                     id: gen_id,
                     delta: delta.to_string(),
                 },
-            );
+            ) {
+                // Streaming keeps working (the full text returns at the end);
+                // only the live typing effect is degraded.
+                log::warn!("failed to emit gen chunk to popup: {e}");
+            }
         },
-        || state.current_gen.load(Ordering::SeqCst) != gen_id,
+        || state.gen.is_superseded(gen_id),
     )
     .await?;
 
@@ -113,11 +122,12 @@ pub async fn accept_and_insert(
     state: State<'_, AppState>,
     text: String,
 ) -> AppResult<InsertOutcome> {
-    let handle = *state.original_focus.lock().unwrap();
+    let handle = *lock_or_recover(&state.original_focus);
 
     // Hide first so focus can return to the target app.
     popup::hide(&app);
-    // Do the OS-level work off the UI thread (it sleeps briefly).
+    // Do the OS-level work off the UI thread (it sleeps briefly). The text is
+    // control-character-checked at the Rust boundary inside insert_text.
     let joined =
         tauri::async_runtime::spawn_blocking(move || platform::insert_text(handle.as_ref(), &text))
             .await;
@@ -148,11 +158,13 @@ pub async fn accept_and_insert(
 
 #[tauri::command]
 pub fn cancel_popup(app: AppHandle, state: State<'_, AppState>) -> AppResult<()> {
-    // Abort any in-flight generation (0 never matches a real gen id).
-    state.current_gen.store(0, Ordering::SeqCst);
+    // Abort any in-flight generation. This raises a monotonic cancel fence,
+    // so a racing (late) `generate` can't resurrect a cancelled gen — and
+    // future gen ids are unaffected.
+    state.gen.cancel_all();
     popup::hide(&app);
     // Best-effort: hand focus back to where it came from.
-    if let Some(h) = state.original_focus.lock().unwrap().as_ref() {
+    if let Some(h) = lock_or_recover(&state.original_focus).as_ref() {
         platform::restore_focus(h);
     }
     Ok(())
@@ -160,7 +172,7 @@ pub fn cancel_popup(app: AppHandle, state: State<'_, AppState>) -> AppResult<()>
 
 #[tauri::command]
 pub fn get_settings(state: State<'_, AppState>) -> Settings {
-    state.settings.lock().unwrap().clone()
+    lock_or_recover(&state.settings).clone()
 }
 
 #[tauri::command]
@@ -173,30 +185,54 @@ pub fn save_settings(
     require_settings_window(&window)?;
     settings_store::validate_base_url(&settings.base_url)?;
 
-    let old_hotkey = state.settings.lock().unwrap().hotkey.clone();
+    // Empty = auto-detect; anything else must be a real IANA zone, or every
+    // cron proof would silently fall back and attest times in the wrong zone.
+    let tz = settings.timezone.trim();
+    if !tz.is_empty() && tz.parse::<chrono_tz::Tz>().is_err() {
+        return Err(AppError::Settings(format!(
+            "'{tz}' is not a valid IANA timezone (e.g. 'Asia/Kolkata'). Leave it empty to auto-detect."
+        )));
+    }
+
+    let old_hotkey = lock_or_recover(&state.settings).hotkey.clone();
     settings_store::save(&state.config_dir, &settings)?;
 
     let new_hotkey = settings.hotkey.clone();
-    *state.settings.lock().unwrap() = settings;
+    *lock_or_recover(&state.settings) = settings;
 
     if new_hotkey != old_hotkey {
         // Re-register; if the new accelerator is invalid, roll back the field
         // so the app keeps a working hotkey and report the problem.
         if let Err(e) = hotkey::register(&app, &new_hotkey) {
-            state.settings.lock().unwrap().hotkey = old_hotkey.clone();
-            let _ = settings_store::save(&state.config_dir, &state.settings.lock().unwrap());
-            let _ = hotkey::register(&app, &old_hotkey);
-            return Err(AppError::Other(format!(
-                "Couldn't set hotkey '{new_hotkey}': {e}. Kept the previous one."
-            )));
+            lock_or_recover(&state.settings).hotkey = old_hotkey.clone();
+            if let Err(save_err) =
+                settings_store::save(&state.config_dir, &lock_or_recover(&state.settings))
+            {
+                log::warn!("couldn't persist hotkey rollback: {save_err}");
+            }
+            // Rolling back can itself fail (register() unregisters everything
+            // before it errors). NEVER claim a hotkey works when it doesn't.
+            return match hotkey::register(&app, &old_hotkey) {
+                Ok(()) => Err(AppError::Other(format!(
+                    "Couldn't set hotkey '{new_hotkey}': {e}. Kept the previous one."
+                ))),
+                Err(rollback_err) => {
+                    log::error!("hotkey rollback to '{old_hotkey}' also failed: {rollback_err}");
+                    Err(AppError::Other(format!(
+                        "Couldn't set hotkey '{new_hotkey}': {e}. Restoring '{old_hotkey}' also \
+                         failed ({rollback_err}), so NO hotkey is currently bound — choose \
+                         another one and save again."
+                    )))
+                }
+            };
         }
     }
     Ok(())
 }
 
 #[tauri::command]
-pub fn has_api_key() -> bool {
-    secrets::has_api_key()
+pub fn key_status() -> KeyStatus {
+    secrets::key_status()
 }
 
 #[tauri::command]
@@ -221,8 +257,12 @@ pub async fn open_settings_window(app: AppHandle) -> AppResult<()> {
 
 pub fn open_settings_impl(app: &AppHandle) -> AppResult<()> {
     if let Some(win) = app.get_webview_window("settings") {
-        let _ = win.show();
-        let _ = win.set_focus();
+        if let Err(e) = win.show() {
+            log::warn!("settings window show failed: {e}");
+        }
+        if let Err(e) = win.set_focus() {
+            log::warn!("settings window focus failed: {e}");
+        }
         return Ok(());
     }
     WebviewWindowBuilder::new(app, "settings", WebviewUrl::App("index.html".into()))

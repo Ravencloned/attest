@@ -26,7 +26,9 @@ impl Artifact {
             provider_id: provider_id.into(),
             content: content.into(),
             explanation: explanation.into(),
-            extra: serde_json::Value::Null,
+            // The TS contract says `Record<string, unknown>` — an empty
+            // object, never null.
+            extra: serde_json::Value::Object(serde_json::Map::new()),
         }
     }
 
@@ -164,4 +166,93 @@ pub struct InsertOutcome {
     pub method: String,
     pub restored_clipboard: bool,
     pub message: String,
+}
+
+/// Result of the `key_status` command. `keychain_error` distinguishes "no key
+/// saved" (null) from "the OS keychain itself failed" (the error text).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyStatus {
+    pub present: bool,
+    pub keychain_error: Option<String>,
+}
+
+// Wire-contract tests: these pin the exact JSON shapes `src/types.ts`
+// declares. If one fails, the frontend contract broke — fix the TS side or
+// consciously version the change, never just update the assertion.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn artifact_extra_defaults_to_empty_object_not_null() {
+        let a = Artifact::new("cron", "0 0 * * *", "daily at midnight");
+        let v = serde_json::to_value(&a).unwrap();
+        assert_eq!(v["extra"], json!({}));
+        // And the field names are camelCase.
+        assert!(v.get("providerId").is_some());
+        assert!(v.get("provider_id").is_none());
+    }
+
+    #[test]
+    fn generation_result_is_camel_case() {
+        let a = Artifact::new("cron", "0 0 * * *", "");
+        let r = GenerationResult {
+            provider_id: "cron".into(),
+            artifact: a.clone(),
+            proof: Proof::verified("cron-next-runs", "ok", vec![]),
+            raw: None,
+        };
+        let v = serde_json::to_value(&r).unwrap();
+        assert!(v.get("providerId").is_some());
+        assert!(v.get("provider_id").is_none());
+        // `raw: None` is omitted, not null.
+        assert!(v.get("raw").is_none());
+        assert_eq!(v["proof"]["verified"], json!(true));
+    }
+
+    #[test]
+    fn settings_is_camel_case_and_partial_json_backfills_defaults() {
+        let v = serde_json::to_value(Settings::default()).unwrap();
+        assert!(v.get("baseUrl").is_some());
+        assert!(v.get("base_url").is_none());
+        assert!(v.get("hotkey").is_some());
+
+        let partial: Settings = serde_json::from_str(r#"{"model": "m"}"#).unwrap();
+        assert_eq!(partial.model, "m");
+        assert_eq!(partial.base_url, Settings::default().base_url);
+    }
+
+    #[test]
+    fn insert_outcome_is_camel_case() {
+        let o = InsertOutcome {
+            method: "typed".into(),
+            restored_clipboard: false,
+            message: "ok".into(),
+        };
+        let v = serde_json::to_value(&o).unwrap();
+        assert_eq!(v["restoredClipboard"], json!(false));
+        assert!(v.get("restored_clipboard").is_none());
+    }
+
+    #[test]
+    fn key_status_wire_shape_is_exact() {
+        let missing = KeyStatus {
+            present: false,
+            keychain_error: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&missing).unwrap(),
+            json!({ "present": false, "keychainError": null })
+        );
+        let broken = KeyStatus {
+            present: false,
+            keychain_error: Some("locked".into()),
+        };
+        assert_eq!(
+            serde_json::to_value(&broken).unwrap(),
+            json!({ "present": false, "keychainError": "locked" })
+        );
+    }
 }

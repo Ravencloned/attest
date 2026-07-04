@@ -1,8 +1,9 @@
 //! Show/hide and cursor-positioning for the popup window.
 
 use crate::platform;
-use crate::state::AppState;
+use crate::state::{lock_or_recover, AppState};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition};
+use tauri_plugin_log::log;
 
 pub const POPUP_LABEL: &str = "popup";
 pub const EVT_POPUP_SHOWN: &str = "attest://popup-shown";
@@ -32,7 +33,7 @@ fn show_at_cursor_impl(app: &AppHandle, capture_target: bool) {
     if let Some(state) = app.try_state::<AppState>() {
         // Debounce OS key-repeat so holding the hotkey doesn't re-trigger.
         {
-            let mut last = state.last_shown.lock().unwrap();
+            let mut last = lock_or_recover(&state.last_shown);
             if let Some(t) = *last {
                 if t.elapsed() < std::time::Duration::from_millis(500) {
                     return;
@@ -52,10 +53,10 @@ fn show_at_cursor_impl(app: &AppHandle, capture_target: bool) {
                 (Some(p), Some(own)) if p == own
             );
             if !prior_is_popup {
-                *state.original_focus.lock().unwrap() = prior;
+                *lock_or_recover(&state.original_focus) = prior;
             }
         } else {
-            *state.original_focus.lock().unwrap() = None;
+            *lock_or_recover(&state.original_focus) = None;
         }
     }
 
@@ -63,21 +64,34 @@ fn show_at_cursor_impl(app: &AppHandle, capture_target: bool) {
     // even after it grows to its maximum height.
     if let Some((cx, cy)) = platform::cursor_position() {
         if let Some(pos) = clamp_to_monitor(&win, cx, cy) {
-            let _ = win.set_position(pos);
+            if let Err(e) = win.set_position(pos) {
+                log::warn!("popup positioning failed: {e}");
+            }
         }
     }
 
-    // Show + focus, and tell the frontend to reset for a fresh query.
-    let _ = win.show();
-    let _ = win.set_focus();
-    let _ = win.emit_to(POPUP_LABEL, EVT_POPUP_SHOWN, ());
+    // Show + focus, and tell the frontend to reset for a fresh query. These
+    // are UI-visible: a popup that fails to appear or reset must leave a
+    // trace in the log, not vanish.
+    if let Err(e) = win.show() {
+        log::error!("popup show failed: {e}");
+    }
+    if let Err(e) = win.set_focus() {
+        log::warn!("popup focus failed: {e}");
+    }
+    if let Err(e) = win.emit_to(POPUP_LABEL, EVT_POPUP_SHOWN, ()) {
+        log::warn!("popup-shown event failed: {e}");
+    }
 }
 
 /// The popup's own OS window handle, for comparing against the captured
 /// foreground window.
 #[cfg(windows)]
 fn popup_handle(win: &tauri::WebviewWindow) -> Option<platform::FocusHandle> {
-    win.hwnd().ok().map(|h| platform::FocusHandle(h.0 as isize))
+    win.hwnd().ok().map(|h| platform::FocusHandle {
+        raw: h.0 as isize,
+        pid: std::process::id(),
+    })
 }
 
 #[cfg(not(windows))]
@@ -87,7 +101,9 @@ fn popup_handle(_win: &tauri::WebviewWindow) -> Option<platform::FocusHandle> {
 
 pub fn hide(app: &AppHandle) {
     if let Some(win) = app.get_webview_window(POPUP_LABEL) {
-        let _ = win.hide();
+        if let Err(e) = win.hide() {
+            log::warn!("popup hide failed: {e}");
+        }
     }
 }
 
@@ -96,8 +112,14 @@ pub fn hide(app: &AppHandle) {
 /// would otherwise render into a hidden window).
 pub fn reveal(app: &AppHandle) {
     if let Some(win) = app.get_webview_window(POPUP_LABEL) {
-        let _ = win.show();
-        let _ = win.set_focus();
+        if let Err(e) = win.show() {
+            // The error/notice the reveal was meant to surface is now
+            // invisible — this is the worst silent-failure path, log loudly.
+            log::error!("popup reveal failed (an error panel may be hidden): {e}");
+        }
+        if let Err(e) = win.set_focus() {
+            log::warn!("popup reveal focus failed: {e}");
+        }
     }
 }
 
@@ -115,7 +137,9 @@ pub fn reclamp(win: &tauri::WebviewWindow) {
     let x = pos.x.clamp(min_x, (max_x - w).max(min_x));
     let y = pos.y.clamp(min_y, (max_y - h).max(min_y));
     if x != pos.x || y != pos.y {
-        let _ = win.set_position(PhysicalPosition::new(x, y));
+        if let Err(e) = win.set_position(PhysicalPosition::new(x, y)) {
+            log::warn!("popup reclamp failed: {e}");
+        }
     }
 }
 

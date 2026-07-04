@@ -1,17 +1,25 @@
-{
-  "$schema": "../gen/schemas/desktop-schema.json",
-  "identifier": "default",
-  "description": "Permissions for the popup and settings windows.",
-  "windows": ["popup", "settings"],
-  "permissions": [
-    "core:default",
-    "core:event:default",
-    "core:window:allow-set-size",
-    "core:window:allow-set-position",
-    "core:window:allow-show",
-    "core:window:allow-hide",
-    "core:window:allow-set-focus",
-    "core:window:allow-start-dragging",
-    "core:webview:allow-set-webview-size"
-  ]
-}
+[
+  {
+    "$schema": "../gen/schemas/desktop-schema.json",
+    "identifier": "default",
+    "description": "Permissions for the popup and settings windows.",
+    "windows": ["popup", "settings"],
+    "permissions": [
+      "core:default",
+      "core:event:default",
+      "core:window:allow-set-size",
+      "core:window:allow-set-position",
+      "core:window:allow-show",
+      "core:window:allow-hide",
+      "core:window:allow-set-focus",
+      "core:window:allow-start-dragging",
+      "core:webview:allow-set-webview-size"
+    ]
+  },
+  {
+    "identifier": "settings-opener",
+    "description": "ONLY the settings window may open provider-key URLs in the browser. The popup renders LLM-derived content and must not be able to open anything.",
+    "windows": ["settings"],
+    "permissions": ["opener:default"]
+  }
+]

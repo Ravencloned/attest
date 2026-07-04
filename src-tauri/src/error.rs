@@ -112,3 +112,53 @@ impl From<serde_json::Error> for AppError {
         AppError::MalformedOutput(e.to_string())
     }
 }
+
+// Wire-contract tests: every AppError must serialize to exactly
+// `{ "code": ..., "message": ... }` — the shape `src/types.ts` branches on.
+#[cfg(test)]
+mod tests {
+    use super::AppError;
+
+    fn wire(e: &AppError) -> serde_json::Value {
+        serde_json::to_value(e).unwrap()
+    }
+
+    #[test]
+    fn errors_serialize_to_code_and_message_only() {
+        let cases: Vec<(AppError, &str)> = vec![
+            (AppError::NoApiKey, "no_api_key"),
+            (AppError::BadApiKey, "bad_api_key"),
+            (
+                AppError::ProviderUnavailable("503".into()),
+                "provider_unavailable",
+            ),
+            (AppError::MalformedOutput("bad".into()), "malformed_output"),
+            (AppError::Ambiguous("`cron:`".into()), "ambiguous"),
+            (AppError::Keychain("locked".into()), "keychain"),
+            (AppError::Settings("bad tz".into()), "settings"),
+            (AppError::Insert("blocked".into()), "insert"),
+            (AppError::Cancelled, "cancelled"),
+            (AppError::Other("misc".into()), "unknown"),
+        ];
+        for (err, code) in cases {
+            let v = wire(&err);
+            assert_eq!(v["code"], code, "{err:?}");
+            assert!(
+                v["message"].as_str().is_some_and(|m| !m.is_empty()),
+                "{err:?} must carry a human message"
+            );
+            assert_eq!(
+                v.as_object().unwrap().len(),
+                2,
+                "{err:?} must serialize to exactly {{code, message}}"
+            );
+        }
+    }
+
+    #[test]
+    fn ambiguous_message_embeds_the_prefix_hint() {
+        let v = wire(&AppError::Ambiguous("`cron:`, `regex:` or `jq:`".into()));
+        assert_eq!(v["code"], "ambiguous");
+        assert!(v["message"].as_str().unwrap().contains("`cron:`"));
+    }
+}

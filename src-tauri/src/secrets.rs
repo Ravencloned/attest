@@ -3,6 +3,7 @@
 //! NEVER logged.
 
 use crate::error::{AppError, AppResult};
+use crate::model::KeyStatus;
 use keyring::Entry;
 
 const SERVICE: &str = "app.attest.desktop";
@@ -20,10 +21,24 @@ pub fn get_api_key() -> AppResult<String> {
     }
 }
 
-pub fn has_api_key() -> bool {
-    entry()
-        .and_then(|e| e.get_password().map_err(AppError::from))
-        .is_ok()
+/// Whether a key is stored, distinguishing "no key saved" from "the keychain
+/// itself failed" — the Settings UI must not tell the user to add a key when
+/// the real problem is a broken keychain. Never includes the key material.
+pub fn key_status() -> KeyStatus {
+    match entry().and_then(|e| e.get_password().map_err(AppError::from)) {
+        Ok(_) => KeyStatus {
+            present: true,
+            keychain_error: None,
+        },
+        Err(AppError::NoApiKey) => KeyStatus {
+            present: false,
+            keychain_error: None,
+        },
+        Err(e) => KeyStatus {
+            present: false,
+            keychain_error: Some(e.to_string()),
+        },
+    }
 }
 
 pub fn set_api_key(key: &str) -> AppResult<()> {

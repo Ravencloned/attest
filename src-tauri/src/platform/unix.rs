@@ -39,8 +39,10 @@ pub fn clipboard_is_empty() -> bool {
     false
 }
 
-/// No cheap clipboard write-counter off-Windows; a constant makes the delayed
-/// restore always proceed (best-effort, matching prior behavior).
-pub fn clipboard_sequence() -> u32 {
-    0
+/// No clipboard write-counter is available off-Windows, and pretending with a
+/// constant would make the "did someone else write since?" guard always pass
+/// dishonestly. `None` = unsupported: the caller restores unconditionally
+/// (best-effort — it may stomp a clipboard write that raced the ~900ms delay).
+pub fn clipboard_sequence() -> Option<u32> {
+    None
 }

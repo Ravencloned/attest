@@ -22,10 +22,32 @@ use tauri::menu::{MenuBuilder, MenuItemBuilder};
 use tauri::tray::TrayIconBuilder;
 use tauri::Manager;
 use tauri_plugin_global_shortcut::ShortcutState;
+use tauri_plugin_log::log;
+use tauri_plugin_log::{RotationStrategy, Target, TargetKind};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Rotating file log in the app log dir — release builds have no console,
+    // so this is the only trace of hotkey/popup/insert failures. Keep stdout
+    // in debug builds for development. NEVER log key material or request
+    // bodies (they can embed the Bearer header).
+    let mut log_targets = vec![Target::new(TargetKind::LogDir {
+        file_name: Some("attest".into()),
+    })];
+    if cfg!(debug_assertions) {
+        log_targets.push(Target::new(TargetKind::Stdout));
+    }
+
     tauri::Builder::default()
+        .plugin(
+            tauri_plugin_log::Builder::new()
+                .targets(log_targets)
+                .rotation_strategy(RotationStrategy::KeepOne)
+                .max_file_size(1_000_000)
+                .level(log::LevelFilter::Info)
+                .build(),
+        )
+        .plugin(tauri_plugin_opener::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _shortcut, event| {
@@ -57,7 +79,7 @@ pub fn run() {
             // that never responds — say so where the user will see it.
             let mut hotkey_error: Option<String> = None;
             if let Err(e) = hotkey::register(&handle, &hotkey_accel) {
-                eprintln!("[attest] hotkey '{hotkey_accel}' failed: {e}");
+                log::warn!("hotkey '{hotkey_accel}' failed: {e}");
                 let default_hotkey = model::Settings::default().hotkey;
                 let retry = if hotkey_accel != default_hotkey {
                     hotkey::register(&handle, &default_hotkey)
@@ -65,7 +87,7 @@ pub fn run() {
                     Err(e)
                 };
                 if let Err(e) = retry {
-                    eprintln!("[attest] no global hotkey could be registered: {e}");
+                    log::error!("no global hotkey could be registered: {e}");
                     hotkey_error = Some(e);
                 }
             }
@@ -91,7 +113,7 @@ pub fn run() {
             commands::cancel_popup,
             commands::get_settings,
             commands::save_settings,
-            commands::has_api_key,
+            commands::key_status,
             commands::save_api_key,
             commands::delete_api_key,
             commands::open_settings_window,
@@ -121,7 +143,9 @@ fn build_tray(app: &tauri::AppHandle, hotkey_broken: bool) -> tauri::Result<()> 
             // taskbar — not a real insertion target, so don't capture one.
             "open" => popup::show_from_tray(app),
             "settings" => {
-                let _ = commands::open_settings_impl(app);
+                if let Err(e) = commands::open_settings_impl(app) {
+                    log::error!("couldn't open the Settings window from the tray: {e}");
+                }
             }
             "quit" => app.exit(0),
             _ => {}

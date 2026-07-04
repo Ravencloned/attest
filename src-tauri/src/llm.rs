@@ -52,10 +52,11 @@ pub async fn stream_chat(
     mut on_delta: impl FnMut(&str),
     mut should_abort: impl FnMut() -> bool,
 ) -> AppResult<String> {
-    // First attempt requests JSON mode; if the provider/model rejects it with a
-    // 400 we retry once without it (the prompt still asks for JSON) — but only
-    // if nothing has streamed to the UI yet, so the popup never shows the same
-    // tokens twice.
+    // First attempt requests JSON mode; if the provider/model rejects THAT
+    // specifically with a 400 we retry once without it (the prompt still asks
+    // for JSON) — but only if nothing has streamed to the UI yet, so the popup
+    // never shows the same tokens twice. A 400 about anything else (bad model
+    // name, oversized prompt, …) would fail identically on retry, so don't.
     let mut emitted = false;
     let first = do_stream(
         client,
@@ -70,7 +71,9 @@ pub async fn stream_chat(
     )
     .await;
     match first {
-        Err(AppError::ProviderUnavailable(msg)) if msg.starts_with("400") && !emitted => {
+        Err(AppError::ProviderUnavailable(msg))
+            if msg.starts_with("400") && rejects_json_mode(&msg) && !emitted =>
+        {
             do_stream(
                 client,
                 cfg,
@@ -83,6 +86,13 @@ pub async fn stream_chat(
         }
         other => other,
     }
+}
+
+/// Does a 400 body blame our `response_format: json_object` request (as
+/// opposed to a bad model name, oversized prompt, …)?
+fn rejects_json_mode(msg: &str) -> bool {
+    let m = msg.to_ascii_lowercase();
+    m.contains("response_format") || m.contains("json_object") || m.contains("json mode")
 }
 
 async fn do_stream(
@@ -127,13 +137,35 @@ async fn do_stream(
     // character, and converting per-chunk would corrupt it. '\n' is ASCII, so
     // slicing at newlines always lands on a character boundary.
     let mut buf: Vec<u8> = Vec::new();
+    // Untouched copy of the whole body: a server that ignores `stream: true`
+    // sends one (often pretty-printed) JSON document whose individual lines
+    // parse to nothing — we fall back to parsing this as a whole at the end.
+    let mut raw_body: Vec<u8> = Vec::new();
     let mut full = String::new();
 
-    while let Some(chunk) = stream.next().await {
+    // Poll cancellation on a timer too, not only when bytes arrive — a hung
+    // provider that never sends anything must still honor Esc immediately,
+    // not after the 60s request timeout.
+    let mut abort_tick = tokio::time::interval(std::time::Duration::from_millis(200));
+    abort_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+    loop {
+        let chunk = tokio::select! {
+            chunk = stream.next() => chunk,
+            _ = abort_tick.tick() => {
+                if should_abort() {
+                    return Err(AppError::Cancelled);
+                }
+                continue;
+            }
+        };
+        let Some(chunk) = chunk else { break };
         if should_abort() {
             return Err(AppError::Cancelled);
         }
-        buf.extend_from_slice(&chunk.map_err(AppError::from)?);
+        let bytes = chunk.map_err(AppError::from)?;
+        raw_body.extend_from_slice(&bytes);
+        buf.extend_from_slice(&bytes);
 
         // Process complete lines; keep any trailing partial line in `buf`.
         while let Some(nl) = buf.iter().position(|&b| b == b'\n') {
@@ -147,14 +179,46 @@ async fn do_stream(
     }
 
     // Flush whatever came after the last newline — a final frame without a
-    // trailing '\n', or an entire non-SSE JSON body from a server that ignored
-    // `stream: true`.
+    // trailing '\n', or an entire single-line non-SSE JSON body.
     if !buf.is_empty() {
         let tail = String::from_utf8_lossy(&buf).to_string();
         handle_line(tail.trim(), &mut full, on_delta)?;
     }
 
+    // Line-oriented parsing found nothing: the body may be one multi-line
+    // (pretty-printed) JSON completion or error object. Surface what the
+    // server actually said instead of claiming the response was empty.
+    if full.trim().is_empty() {
+        match parse_non_stream_body(&String::from_utf8_lossy(&raw_body)) {
+            Some(Ok(content)) => {
+                on_delta(&content);
+                return Ok(content);
+            }
+            Some(Err(e)) => return Err(e),
+            None => {}
+        }
+    }
+
     finish(full)
+}
+
+/// Parse a whole response body as one non-streamed JSON document: either a
+/// plain completion (`choices[0].message.content`) or an error object.
+/// Returns None when the body isn't that shape.
+fn parse_non_stream_body(body: &str) -> Option<AppResult<String>> {
+    let v = serde_json::from_str::<serde_json::Value>(body.trim()).ok()?;
+    if let Some(content) = v["choices"][0]["message"]["content"].as_str() {
+        if !content.trim().is_empty() {
+            return Some(Ok(content.to_string()));
+        }
+    }
+    if let Some(err) = v["error"]["message"]
+        .as_str()
+        .or_else(|| v["error"].as_str())
+    {
+        return Some(Err(AppError::ProviderUnavailable(err.to_string())));
+    }
+    None
 }
 
 fn finish(full: String) -> AppResult<String> {
@@ -303,5 +367,36 @@ mod tests {
     #[test]
     fn rejects_no_json() {
         assert!(extract_json("no json here").is_err());
+    }
+
+    #[test]
+    fn json_mode_retry_only_fires_on_response_format_complaints() {
+        assert!(rejects_json_mode(
+            "400 {\"error\":{\"message\":\"response_format is not supported\"}}"
+        ));
+        assert!(rejects_json_mode("400 json_object is not available"));
+        assert!(rejects_json_mode("400 JSON mode requires a newer model"));
+        assert!(!rejects_json_mode("400 model `nope` does not exist"));
+        assert!(!rejects_json_mode("400 max context length exceeded"));
+    }
+
+    #[test]
+    fn non_stream_body_pretty_printed_completion_is_recovered() {
+        let body = "{\n  \"choices\": [\n    {\n      \"message\": {\n        \"content\": \"{\\\"cron\\\": \\\"0 0 * * *\\\"}\"\n      }\n    }\n  ]\n}";
+        let content = parse_non_stream_body(body).unwrap().unwrap();
+        assert_eq!(content, "{\"cron\": \"0 0 * * *\"}");
+    }
+
+    #[test]
+    fn non_stream_body_error_object_is_surfaced_truthfully() {
+        let body = "{\n  \"error\": {\n    \"message\": \"model overloaded\"\n  }\n}";
+        let err = parse_non_stream_body(body).unwrap().unwrap_err();
+        assert!(matches!(err, AppError::ProviderUnavailable(m) if m == "model overloaded"));
+    }
+
+    #[test]
+    fn non_stream_body_garbage_is_none() {
+        assert!(parse_non_stream_body("<html>502 Bad Gateway</html>").is_none());
+        assert!(parse_non_stream_body("").is_none());
     }
 }

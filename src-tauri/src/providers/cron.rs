@@ -342,3 +342,111 @@ mod tests {
         assert!(p.lines.iter().all(|l| l.ok == Some(true)));
     }
 }
+
+#[cfg(test)]
+mod audit_tests {
+    use super::*;
+    use crate::providers::Provider;
+
+    // --- parse() ---
+
+    #[test]
+    fn parse_rejects_non_json_output() {
+        assert!(CronProvider
+            .parse("certainly! here you go", "x", "UTC")
+            .is_err());
+    }
+
+    #[test]
+    fn parse_rejects_missing_or_empty_cron_field() {
+        assert!(CronProvider
+            .parse(
+                r#"{"timezone": "UTC", "explanation": "no cron"}"#,
+                "x",
+                "UTC"
+            )
+            .is_err());
+        assert!(CronProvider
+            .parse(r#"{"cron": "   "}"#, "x", "UTC")
+            .is_err());
+    }
+
+    #[test]
+    fn parse_falls_back_to_user_timezone_when_model_omits_one() {
+        let a = CronProvider
+            .parse(
+                r#"{"cron": "0 9 * * *", "explanation": "9am"}"#,
+                "x",
+                "Asia/Kolkata",
+            )
+            .unwrap();
+        assert_eq!(a.content, "0 9 * * *");
+        assert_eq!(a.extra["timezone"], "Asia/Kolkata");
+        assert_eq!(a.extra["user_timezone"], "Asia/Kolkata");
+    }
+
+    #[test]
+    fn parse_keeps_a_model_named_timezone_alongside_the_users() {
+        let a = CronProvider
+            .parse(
+                r#"{"cron": "0 9 * * *", "timezone": "Europe/Berlin"}"#,
+                "x",
+                "Asia/Kolkata",
+            )
+            .unwrap();
+        assert_eq!(a.extra["timezone"], "Europe/Berlin");
+        assert_eq!(a.extra["user_timezone"], "Asia/Kolkata");
+    }
+
+    // --- detect() ---
+
+    #[test]
+    fn detect_short_tokens_need_word_boundaries() {
+        // "example" contains "am" and "pmap" contains "pm" as substrings —
+        // neither is a schedule and neither may cross MIN_CONFIDENCE.
+        assert!(CronProvider.detect("rename example.txt") < 0.25);
+        assert!(CronProvider.detect("run pmap on the process") < 0.25);
+        // Whole words DO count.
+        assert!(CronProvider.detect("9 am on weekdays") > 0.5);
+    }
+
+    #[test]
+    fn detect_scores_schedule_language_highly() {
+        assert!(CronProvider.detect("every friday at 6pm") > 0.5);
+        assert!(CronProvider.detect("daily at midnight") > 0.5);
+        assert!(CronProvider.detect("hello world") < 0.25);
+    }
+
+    // --- humanize_delta() ---
+
+    #[test]
+    fn humanize_delta_formats_each_magnitude() {
+        use chrono::Duration;
+        assert_eq!(humanize_delta(Duration::seconds(10)), "in <1m");
+        assert_eq!(humanize_delta(Duration::minutes(45)), "in 45m");
+        assert_eq!(humanize_delta(Duration::hours(3)), "in 3h");
+        assert_eq!(
+            humanize_delta(Duration::hours(2) + Duration::minutes(5)),
+            "in 2h 5m"
+        );
+        assert_eq!(humanize_delta(Duration::days(3)), "in 3d");
+        assert_eq!(
+            humanize_delta(Duration::days(2) + Duration::hours(3)),
+            "in 2d 3h"
+        );
+        // Negative deltas clamp instead of printing nonsense.
+        assert_eq!(humanize_delta(Duration::seconds(-30)), "in <1m");
+    }
+
+    // --- DST regression ---
+
+    #[test]
+    fn dst_gap_hour_still_yields_five_fire_times() {
+        // 02:00 does not exist on the US spring-forward day — the engine must
+        // still produce NEXT_N real fire times, not fail or fabricate.
+        let p = prove_cron("0 2 * * *", "America/New_York", "America/New_York");
+        assert!(p.verified, "proof error: {:?}", p.error);
+        assert_eq!(p.lines.len(), 5);
+        assert!(p.lines.iter().all(|l| l.ok == Some(true)));
+    }
+}

@@ -19,8 +19,17 @@ mod unix;
 use unix as sys;
 
 /// Opaque handle to the window that was focused before our popup opened.
+///
+/// `pid` is the owning process at capture time: native window handles are
+/// recycled by the OS, so before typing we re-verify the handle still belongs
+/// to the same process — never type into a stranger that inherited the HWND.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FocusHandle(pub isize);
+pub struct FocusHandle {
+    /// Native window handle (HWND on Windows).
+    pub raw: isize,
+    /// Owning process id at capture time (0 = unknown).
+    pub pid: u32,
+}
 
 /// Snapshot the currently focused window. Call this the instant the hotkey
 /// fires, BEFORE showing/focusing the popup.
@@ -60,6 +69,12 @@ const PASTE_MOD: Key = Key::Control;
 ///    existing clipboard and restoring it after the target had time to paste.
 /// 5. If even that fails, leave the text on the clipboard and tell the user.
 pub fn insert_text(handle: Option<&FocusHandle>, text: &str) -> AppResult<InsertOutcome> {
+    // Rust-side boundary check, independent of anything the frontend does:
+    // typed text goes to whatever field is focused, and in a terminal a
+    // newline EXECUTES. All current artifacts are single-line by design, so
+    // any control character here is hostile or a bug — refuse it outright.
+    validate_insertable(text)?;
+
     sys::wait_modifiers_released();
 
     match handle {
@@ -108,6 +123,26 @@ pub fn insert_text(handle: Option<&FocusHandle>, text: &str) -> AppResult<Insert
         }),
         Err(type_err) => paste_fallback(text, &type_err),
     }
+}
+
+/// Reject text that is unsafe to synthesize as keystrokes: any C0/C1 control
+/// character (`\n` submits/executes in terminals and chat apps, `\t` moves
+/// focus, escape sequences do worse) and the Unicode line separators
+/// U+2028/U+2029. Attest artifacts are single-line; multi-line output is a
+/// malfunction we surface, not something we type.
+fn validate_insertable(text: &str) -> AppResult<()> {
+    if let Some(c) = text
+        .chars()
+        .find(|&c| c.is_control() || c == '\u{2028}' || c == '\u{2029}')
+    {
+        return Err(AppError::Insert(format!(
+            "the text contains a control character (U+{:04X}) that could trigger actions in the \
+             target app (a newline in a terminal executes). Attest artifacts are single-line; \
+             nothing was typed.",
+            c as u32
+        )));
+    }
+    Ok(())
 }
 
 /// Terminal fallback: put `text` on the clipboard (deliberately NOT restoring
@@ -201,6 +236,11 @@ fn paste_fallback(text: &str, primary_err: &AppError) -> AppResult<InsertOutcome
             "couldn't place text on the clipboard: {e}"
         )));
     }
+    // Baseline the OS clipboard sequence number IMMEDIATELY after our own
+    // write — before send_paste, whose key round-trip leaves a window where a
+    // foreign write would otherwise get folded into "our" baseline and then
+    // be stomped by the restore. `None` = this platform can't report it.
+    let seq_after_set = sys::clipboard_sequence();
 
     // Try to paste with the OS shortcut.
     let paste_ok = send_paste().is_ok();
@@ -212,12 +252,22 @@ fn paste_fallback(text: &str, primary_err: &AppError) -> AppResult<InsertOutcome
         // target paste the user's OLD clipboard. So: restore on a detached
         // thread after ~900ms, and only if nothing else wrote to the clipboard
         // in the meantime (checked via the OS clipboard sequence number).
+        //
+        // Known limitation: the thread is detached, so if the app quits within
+        // that ~900ms the restore is lost and our text stays on the clipboard.
+        // Tauri has no async teardown hook for plain threads; a quit inside
+        // this sub-second window is rare and the failure mode is benign
+        // (clipboard holds the just-inserted text, nothing is destroyed).
         let restorable = snapshot_restorable(&saved);
-        let seq_after_set = sys::clipboard_sequence();
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(900));
-            if sys::clipboard_sequence() != seq_after_set {
-                return; // someone (maybe the user) wrote since — don't stomp it
+            match seq_after_set {
+                // Someone (maybe the user) wrote since — don't stomp it.
+                Some(expected) if sys::clipboard_sequence() != Some(expected) => return,
+                Some(_) => {}
+                // No sequence counter on this platform: restore
+                // unconditionally (best-effort; may stomp a concurrent write).
+                None => {}
             }
             if let Ok(mut clip) = arboard::Clipboard::new() {
                 let _ = restore_clipboard(&mut clip, saved);
@@ -272,4 +322,37 @@ fn send_paste() -> AppResult<()> {
     pressed
         .and(released)
         .map_err(|e| AppError::Insert(format!("paste shortcut failed: {e}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_insertable;
+
+    #[test]
+    fn plain_single_line_text_is_insertable() {
+        assert!(validate_insertable("0 18 * * 1-5").is_ok());
+        assert!(validate_insertable("^\\d{4}-\\d{2}-\\d{2}$").is_ok());
+        assert!(validate_insertable(".items[] | select(.ok) // \"café\"").is_ok());
+        assert!(validate_insertable("").is_ok());
+    }
+
+    #[test]
+    fn control_characters_are_rejected() {
+        // \n typed into a terminal executes; \r, \t, ESC and C1 codes are
+        // just as hostile. Every one must be refused with a typed error.
+        for text in [
+            "rm -rf /\n",
+            "line1\r\nline2",
+            "tab\there",
+            "\u{1b}[2Jcleared",
+            "nul\u{0}byte",
+            "c1\u{85}next-line",
+            "u2028\u{2028}split",
+            "u2029\u{2029}split",
+        ] {
+            let err = validate_insertable(text).unwrap_err();
+            let v = serde_json::to_value(&err).unwrap();
+            assert_eq!(v["code"], "insert", "{text:?}");
+        }
+    }
 }

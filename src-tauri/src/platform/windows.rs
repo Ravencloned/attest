@@ -15,7 +15,23 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 fn to_hwnd(handle: &FocusHandle) -> HWND {
-    HWND(handle.0 as *mut core::ffi::c_void)
+    HWND(handle.raw as *mut core::ffi::c_void)
+}
+
+/// The process id currently owning `hwnd` (0 if it can't be resolved).
+fn hwnd_pid(hwnd: HWND) -> u32 {
+    let mut pid: u32 = 0;
+    unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    }
+    pid
+}
+
+/// HWNDs are recycled: a destroyed window's handle can be handed to a brand
+/// new window in a different process. The stored pid lets us detect that —
+/// a mismatch means "the window we captured is gone", never "close enough".
+fn same_owner(handle: &FocusHandle) -> bool {
+    handle.pid != 0 && hwnd_pid(to_hwnd(handle)) == handle.pid
 }
 
 pub fn capture_focus() -> Option<FocusHandle> {
@@ -24,15 +40,18 @@ pub fn capture_focus() -> Option<FocusHandle> {
     if hwnd.0.is_null() {
         None
     } else {
-        Some(FocusHandle(hwnd.0 as isize))
+        Some(FocusHandle {
+            raw: hwnd.0 as isize,
+            pid: hwnd_pid(hwnd),
+        })
     }
 }
 
 pub fn restore_focus(handle: &FocusHandle) -> bool {
     let hwnd = to_hwnd(handle);
     unsafe {
-        if !IsWindow(hwnd).as_bool() {
-            return false; // target window no longer exists
+        if !IsWindow(hwnd).as_bool() || !same_owner(handle) {
+            return false; // target window no longer exists (or was recycled)
         }
         // Un-minimize if needed, then bring to foreground. (SetFocus is
         // deliberately absent: it is a documented no-op on another process's
@@ -45,10 +64,11 @@ pub fn restore_focus(handle: &FocusHandle) -> bool {
     }
 }
 
-/// Is `handle` the current foreground window? Used to verify a focus restore
-/// actually took before we synthesize keystrokes.
+/// Is `handle` the current foreground window, still owned by the process it
+/// belonged to at capture time? This is the gate right before we synthesize
+/// keystrokes, so the recycled-HWND check here is the one that matters.
 pub fn is_foreground(handle: &FocusHandle) -> bool {
-    unsafe { GetForegroundWindow() == to_hwnd(handle) }
+    unsafe { GetForegroundWindow() == to_hwnd(handle) && same_owner(handle) }
 }
 
 /// Block (bounded at ~1s) until the user's physically-held chord keys are
@@ -143,6 +163,6 @@ pub fn clipboard_is_empty() -> bool {
 
 /// Monotonic counter the OS bumps on every clipboard write. Lets the delayed
 /// restore detect (and yield to) any newer clipboard content.
-pub fn clipboard_sequence() -> u32 {
-    unsafe { GetClipboardSequenceNumber() }
+pub fn clipboard_sequence() -> Option<u32> {
+    Some(unsafe { GetClipboardSequenceNumber() })
 }
