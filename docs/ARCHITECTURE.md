@@ -18,6 +18,8 @@ src-tauri/src/
     cron.rs         proof: next 5 fire times computed by croner in the user's tz
     regex.rs        proof: pattern compiled (fancy-regex) + run against test cases
     jq.rs           proof: program executed on the sample JSON (jaq)
+    sql.rs          proof: statement executed on in-memory SQLite (rusqlite)
+    datefmt.rs      proof: format rendered against reference timestamps (chrono)
   platform/
     mod.rs          insert-at-cursor + clipboard save/restore (shared logic)
     windows.rs      focus capture/restore, UIPI check, clipboard sequence (Win32)
@@ -49,6 +51,12 @@ pub trait Provider: Send + Sync {
     /// Extra names accepted as an explicit `prefix:` (e.g. `re:` for regex).
     fn aliases(&self) -> &'static [&'static str] { &[] }
 
+    /// Short human label ("cron schedule") — drives the popup's badge.
+    fn hint(&self) -> &'static str;
+
+    /// One example query, shown as a clickable chip in the popup's idle state.
+    fn example(&self) -> &'static str;
+
     /// Confidence in [0.0, 1.0] that this provider fits the input.
     fn detect(&self, input: &str) -> f32;
 
@@ -67,13 +75,18 @@ pub trait Provider: Send + Sync {
 
 The shared generation engine (`commands::generate`) owns the LLM streaming loop;
 a provider only declares *how* to prompt, *how* to parse, and *how* to prove.
+The frontend never hardcodes the provider list: the `providers_meta` command
+serves `[{ id, aliases, hint, example }]` straight from the registry, so the
+popup's badges, prefix hints and example chips update themselves when a
+provider is registered.
 
 ## Routing
 
 Precedence, from `providers::route()`:
 
 1. **Forced** — the UI can pin a provider (e.g. the user clicked a provider chip).
-2. **Explicit prefix** — a leading `id:` or alias (`cron:`, `regex:`, `re:`, `jq:`).
+2. **Explicit prefix** — a leading `id:` or alias (`cron:`, `regex:`, `re:`,
+   `jq:`, `sql:`, `date:`).
    Only short, whitespace-free leading tokens count, so real colons
    (`9:30 every day`, URLs) are left alone; an unrecognized token before `:` is
    treated as content, not an error.
@@ -90,15 +103,29 @@ elsewhere (see [CONTRIBUTING.md](../CONTRIBUTING.md)).
 1. `prove()` must **actually execute or evaluate** the artifact with a real,
    in-process engine: `croner` computes fire times, `fancy-regex` compiles and
    runs the pattern against every test case, `jaq` executes the jq program on
-   the sample JSON. A proof is a demonstration, not an assertion.
+   the sample JSON, `rusqlite` runs the SQL statement on an in-memory SQLite
+   database, `chrono` renders the date format against reference timestamps.
+   A proof is a demonstration, not an assertion. The string a proof exercises
+   is byte-identical to `artifact.content` — the exact text that will be
+   inserted (regex even folds its flags into the content at parse time so the
+   proven pattern *is* the delivered pattern).
 2. Anything that cannot be genuinely verified returns `Proof::unverified(..)`
    with a truthful, human-readable reason. `verified: false` renders as the
-   amber **Unverified** panel — never as a soft success.
+   amber **Unverified** panel — never as a soft success. Honest caveats that
+   the user must not miss ride on `ProofLine::warn(..)` (`level: "warn"`),
+   which the UI renders distinctly from neutral info lines.
 3. **No LLM output is ever executed in a shell.** Proof engines are in-process
    evaluators only. This is also why the planned git provider's proof is a
    dry-run/explain, not execution.
 4. Proof failure is a first-class outcome, not an error path: the artifact is
    still shown, honestly labelled, and the user decides.
+5. Proofs run on a blocking thread under a shared **5-second timeout**
+   (`commands::prove_with_timeout`): a pathologically slow artifact (a jq
+   program that loops forever, a catastrophic regex) can't hang the popup —
+   it comes back honestly **Unverified** with the reason. Providers still
+   self-limit below that (jq's own 3-second execution budget plus output
+   caps), because a timed-out proof thread lingers until its computation
+   actually ends.
 
 ## IPC / wire contract
 
@@ -113,7 +140,8 @@ elsewhere (see [CONTRIBUTING.md](../CONTRIBUTING.md)).
 - A successful generation returns `GenerationResult { providerId, artifact,
   proof, raw? }`. `Artifact` carries the exact insertable `content`, an
   `explanation`, and provider-specific `extra`. `Proof` carries `verified`,
-  a `summary`, and per-line results (`ok: true/false/null` drives ✓/✗/•).
+  a `summary`, and per-line results (`ok: true/false/null` drives ✓/✗/•;
+  `level: "warn"` upgrades a null-`ok` note to a distinct ⚠ caveat line).
 - Streaming tokens are emitted as `GenChunk { id, delta }` events. The
   monotonic generation `id` lets the popup drop chunks from a superseded or
   cancelled generation instead of rendering them — the fix for the
@@ -133,9 +161,17 @@ The end-to-end path for Accept, in order (`platform/mod.rs`):
    window and **verified** to actually be foreground. If the window is gone or
    can't take focus, Attest never types blindly — it degrades to the clipboard
    with an explicit notice.
-3. **Sanitize** — the artifact is flattened to a **single line** before any
-   synthetic input. A multi-line LLM output can therefore never inject an
-   Enter keypress into a terminal (which would execute a command).
+3. **Reject, don't repair** — Attest artifacts are single-line by design, and
+   the boundary **refuses** any text containing control characters (C0/C1,
+   including newlines, plus the U+2028/U+2029 line separators and Unicode
+   bidi/zero-width format characters) rather than silently flattening it. A
+   multi-line or character-smuggling LLM output can therefore never inject an
+   Enter keypress into a terminal (which would execute a command). The same
+   check already ran at generation time, so a hostile artifact fails loudly
+   before it's ever offered for Accept; jq is the one provider whose raw
+   output is legitimately multi-line, and it normalizes the program to a
+   single line at `parse()` time (rejecting non-whitespace control
+   characters) so the proven string is the inserted string.
 4. **Type** — primary path is direct typing (`SendInput` via `enigo`). On
    Windows, UIPI is checked first: typing into an elevated (admin) window is
    silently discarded by the OS, so Attest detects that case up front and

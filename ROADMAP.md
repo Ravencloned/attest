@@ -19,17 +19,34 @@ never before. This file is direction, not a promise of dates.
   sample JSON by an embedded jq engine (`jaq`); the real output is shown.
 - Honest routing: below the confidence floor Attest asks you to prefix
   instead of guessing.
-- Hardening: single-line insertion sanitization, atomic settings writes,
+- Hardening: single-line artifact enforcement, atomic settings writes,
   timezone validation, generation-cancel race fixes, file logging, clearer
   key status, self-hosted (Tailscale/localhost) endpoints.
 
+### Phase 3 — sql + date-format (v0.3.0)
+- **sql** provider (`sql:`): the statement is executed for real on an
+  in-memory SQLite database seeded with the sample schema and rows
+  (dialect: SQLite); the actual result set is shown.
+- **date-format** provider (`date:` / `datefmt:` / `strftime:`): the
+  strftime format string is rendered against fixed reference timestamps
+  with `chrono`; the real rendered output is shown.
+- Registry-driven provider metadata (`hint()`/`example()` +
+  `providers_meta`), warn-tier proof lines, artifact-wide control/bidi
+  character rejection, supply-chain-hardened CI (pinned actions, MSRV job,
+  cargo-deny, npm audit).
+
 ## Next
 
-- **git provider** — plain English → a git command, proven by a dry-run or
-  an explain step (e.g. `--dry-run`, `rev-parse`-level checks) that shows
-  what the command *would* do before you accept it. Never executed for real
-  as part of the proof; the honesty bar from
-  [docs/adding-a-provider.md](docs/adding-a-provider.md) applies in full.
+- **regex find-and-replace** — extends the regex provider with a replacement
+  template; the proof is `replace_all` actually executed against
+  before/after example cases, shown side by side. Same engine, same honesty
+  bar, natural next step.
+- **git provider** — still queued, honestly: there is **no honest proof
+  within the current bar**. A dry-run would mean spawning a process with LLM
+  output, which the security model forbids, and partial syntax-validation
+  would never earn a Proven badge — a syntax check must not wear a semantics
+  badge. It stays on the roadmap pending a sandboxed, user-consented
+  execution design.
 - **macOS focus capture** — AX-based capture/restore of the originally
   focused element, so macOS insertion matches the Windows tier-1 behaviour.
 - **Wayland story** — global shortcuts and synthetic input are restricted by
@@ -44,7 +61,7 @@ never before. This file is direction, not a promise of dates.
 ## Want to add a provider?
 
 Providers are the most valuable contribution and are deliberately cheap to
-write: one file plus one registry line. SQL, `tar`/`ffmpeg` flags, `chmod`
+write: one file plus one registry line. `tar`/`ffmpeg` flags, `chmod`
 octals, systemd timers, crontab-with-comments — anything whose correctness
 can be *actually demonstrated* in-process is fair game. Start with
 [docs/adding-a-provider.md](docs/adding-a-provider.md) and open an issue to

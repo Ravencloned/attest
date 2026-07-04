@@ -1,9 +1,17 @@
 name: CI
 
+# Third-party actions are pinned to full commit SHAs (with the tag they were
+# resolved from in a trailing comment) so a moved tag can't inject code into
+# CI. Dependabot's github-actions ecosystem keeps the pins fresh.
+
 on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    # Weekly re-run so new RUSTSEC/npm advisories surface on an unchanged
+    # tree, not only when someone happens to push.
+    - cron: "0 6 * * 1"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -14,8 +22,8 @@ jobs:
     name: Frontend (typecheck + lint + test + build)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 20
           cache: npm
@@ -33,7 +41,7 @@ jobs:
         os: [windows-latest, ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
 
       - name: Install Linux system dependencies (Tauri + enigo)
         if: runner.os == 'Linux'
@@ -43,11 +51,12 @@ jobs:
             libayatana-appindicator3-dev librsvg2-dev libxdo-dev \
             build-essential curl wget file libssl-dev
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable branch (2026-07-05)
         with:
+          toolchain: stable
           components: rustfmt, clippy
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
         with:
           workspaces: src-tauri
 
@@ -60,7 +69,61 @@ jobs:
         run: cargo fmt --check --manifest-path src-tauri/Cargo.toml
 
       - name: Clippy
-        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --locked --all-targets -- -D warnings
 
       - name: Tests
-        run: cargo test --manifest-path src-tauri/Cargo.toml
+        run: cargo test --manifest-path src-tauri/Cargo.toml --locked
+
+  msrv:
+    name: MSRV (Rust 1.82)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      # Must stay in sync with the Linux deps step in the rust job above.
+      - name: Install Linux system dependencies (Tauri + enigo)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev \
+            libayatana-appindicator3-dev librsvg2-dev libxdo-dev \
+            build-essential curl wget file libssl-dev
+
+      # Must match `rust-version` in src-tauri/Cargo.toml.
+      - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable branch (2026-07-05)
+        with:
+          toolchain: "1.82"
+
+      - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
+        with:
+          workspaces: src-tauri
+
+      # tauri::generate_context! requires the frontendDist dir to exist.
+      - name: Create placeholder dist
+        shell: bash
+        run: mkdir -p dist && touch dist/index.html
+
+      - name: Check on MSRV
+        run: cargo check --manifest-path src-tauri/Cargo.toml --locked --all-targets
+
+  audit:
+    name: Audit (cargo-deny + npm audit)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      # Advisories, license allow-list and duplicate-crate bans, configured in
+      # src-tauri/deny.toml (cargo-deny reads it from the manifest's dir).
+      # Runs on metadata only — no build, so no Tauri system deps needed.
+      - uses: EmbarkStudios/cargo-deny-action@d8395c1c8c9df74d968a3bcbba5533e396ff43cf # v2.0.9
+        with:
+          command: check advisories bans licenses sources
+          manifest-path: src-tauri/Cargo.toml
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      # Runtime dependencies only; dev-tooling advisories are tracked by
+      # dependabot instead of failing CI.
+      - run: npm audit --omit=dev --audit-level=high

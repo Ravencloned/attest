@@ -19,7 +19,7 @@ Two more non-negotiables:
 
 ## Dev setup
 
-Prerequisites are in the [README](README.md#requirements). Then:
+Prerequisites are in the [README](README.md#requirements-building-from-source). Then:
 
 ```bash
 npm install
@@ -34,9 +34,16 @@ npm run lint                                      # frontend lint (eslint)
 npm test                                          # frontend tests (vitest)
 npm run build                                     # frontend build
 cargo fmt --check    --manifest-path src-tauri/Cargo.toml
-cargo clippy         --manifest-path src-tauri/Cargo.toml -- -D warnings
-cargo test           --manifest-path src-tauri/Cargo.toml
+cargo clippy         --manifest-path src-tauri/Cargo.toml --locked -- -D warnings
+cargo test           --manifest-path src-tauri/Cargo.toml --locked
 ```
+
+CI additionally checks the crate on the MSRV (Rust 1.82) and runs a
+supply-chain audit: `cargo deny check advisories bans licenses sources`
+(configured in `src-tauri/deny.toml` — advisory ignores and the license
+allow-list are documented inline there) plus `npm audit` on runtime
+dependencies. If you add a dependency, expect the audit job to have an
+opinion about it.
 
 ## Adding a proof provider (git, sql, …)
 
@@ -44,17 +51,22 @@ This is the most valuable kind of contribution. A provider is one file in
 `src-tauri/src/providers/` implementing the `Provider` trait, plus one line in
 `registry()`. The full walkthrough — with `regex.rs` as the worked example —
 is in **[docs/adding-a-provider.md](docs/adding-a-provider.md)**; `cron.rs`,
-`regex.rs` and `jq.rs` are the reference implementations to read first.
+`regex.rs`, `jq.rs`, `sql.rs` and `datefmt.rs` are the reference
+implementations to read first.
 
 The short version:
 
 1. `id()` / `aliases()` — stable id, also the explicit prefix users type
-   (`regex:` / `re:`, `jq:`).
-2. `detect()` — conservative confidence score for prefix-less routing.
-3. `build_messages()` — the prompt. Ask for strict JSON with an exact shape,
+   (`regex:` / `re:`, `jq:`, `sql:`, `date:`).
+2. `hint()` / `example()` — the popup's provider badge label and example
+   chip; served to the frontend at runtime via `providers_meta`, so no
+   frontend change is needed.
+3. `detect()` — conservative confidence score for prefix-less routing.
+4. `build_messages()` — the prompt. Ask for strict JSON with an exact shape,
    including whatever the proof needs (e.g. test cases).
-4. `parse()` — turn model JSON into an `Artifact` (use `llm::extract_json`).
-5. `prove()` — **actually evaluate the artifact** and return a `Proof`.
+5. `parse()` — turn model JSON into an `Artifact` (use `llm::extract_json`).
+   Artifacts are single-line: normalize or reject control characters here.
+6. `prove()` — **actually evaluate the artifact** and return a `Proof`.
    Return `Proof::unverified(..)` for anything you can't genuinely verify.
 
 Add unit tests for `prove()` covering: a valid artifact, an invalid one, at

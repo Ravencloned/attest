@@ -12,8 +12,8 @@
 
 Every other AI tool hands you an answer and shrugs. Attest never hands you an *unverified*
 answer. Each output is **run and proven** — cron fire-times are actually computed, regex is
-actually run against your examples, jq is actually executed on your sample — before you
-trust it. If it can't prove an answer, it says **"unverified."** It never dresses up an
+actually run against your examples, jq is actually executed on your sample, SQL is actually
+run on an in-memory database, date formats are actually rendered — before you trust it. If it can't prove an answer, it says **"unverified."** It never dresses up an
 unproven answer as proven.
 
 ## Demo
@@ -33,7 +33,8 @@ unproven answer as proven.
 
 ## How it works (one interaction)
 
-1. You're anywhere — VS Code, a terminal, Slack. Press **Ctrl+Shift+A**.
+1. You're anywhere — VS Code, a terminal, Slack. Press **Ctrl+Shift+A**
+   (**⌘+Shift+A** on macOS).
 2. A small popup appears at your cursor.
 3. Type plain English, e.g. `every weekday at 6pm IST`.
 4. A free LLM generates `0 18 * * 1-5`.
@@ -56,11 +57,18 @@ the artifact actually being run:
 | **cron** | `cron:` | ✓ Next 5 fire times computed in your timezone by the real `croner` engine | Shipped |
 | **regex** | `regex:` / `re:` | ✓ Pattern compiled (`fancy-regex`) and actually run against positive *and* negative test cases | Shipped |
 | **jq** | `jq:` | ✓ Program actually executed against your sample JSON by an embedded jq engine (`jaq`) | Shipped |
-| **git** | `git:` | Planned — a generated command with a dry-run/explain proof | Planned ([ROADMAP](ROADMAP.md)) |
+| **sql** | `sql:` | ✓ Statement executed for real on an in-memory SQLite database seeded with your sample schema/rows (dialect: SQLite) | Shipped |
+| **date-format** | `date:` (`datefmt:`, `strftime:`) | ✓ strftime format rendered against fixed reference timestamps with `chrono`, output shown | Shipped |
+| **git** | — | No honest proof yet — see [ROADMAP](ROADMAP.md) for why it stays queued | Planned |
 
 Prefixes are optional for unambiguous requests. When Attest genuinely can't tell what you
 want, it doesn't guess — it asks you to prefix. Misrouting an ambiguous request would waste
 a round-trip and erode trust in the proof.
+
+One honesty detail worth knowing: when a regex needs flags (say, case-insensitivity), they
+are delivered *inside* the pattern as an inline `(?i)` group — so the proven string is
+byte-for-byte the inserted string — and the proof panel carries a portability warning,
+because JavaScript's `RegExp` rejects inline flag groups (use `/pattern/i` there instead).
 
 ---
 
@@ -159,8 +167,9 @@ Then, in Attest:
 2. Pick your **Provider** (Groq or Gemini). Base URL and model auto-fill.
 3. Paste your **API key** and click **Save**.
 
-Your key is stored **only in the OS keychain** (Windows Credential Manager / macOS Keychain).
-It is never written to disk in plaintext and never logged.
+Your key is stored **only in the OS keychain** (Windows Credential Manager / macOS
+Keychain / Secret Service on Linux). It is never written to disk in plaintext and never
+logged.
 
 Self-hosting a model? Plain-`http` base URLs are allowed for localhost and
 Tailscale/CGNAT ranges, so a box running llama.cpp or Ollama on your tailnet works.
@@ -191,7 +200,7 @@ restored.)
 
 1. Start the app and set your API key in Settings.
 2. Open any text field (a code editor, a notepad, a chat box) and click into it.
-3. Press **Ctrl+Shift+A**. The popup appears at your cursor.
+3. Press **Ctrl+Shift+A** (**⌘+Shift+A** on macOS). The popup appears at your cursor.
 4. Type: `every weekday at 6pm` and press **Enter**.
 5. You should see:
    - the generated expression, e.g. `0 18 * * 1-5`
@@ -210,10 +219,16 @@ Other things to try:
   run against the test cases, pass and fail markers included.
 - `jq: get the names from {"users":[{"name":"ada"},{"name":"lin"}]}` — the program is
   executed and the real output shown.
-- Prefix routing: `cron:`, `regex:` (or `re:`), `jq:` force a provider; a genuinely
-  ambiguous request gets an honest "please prefix" instead of a guess.
+- `sql: top 3 customers by total order value` — the statement is run for real on an
+  in-memory SQLite database built from the sample schema, and the actual rows are shown.
+- `date: 2026-07-04 18:30 as a strftime format` — the format string is rendered against
+  fixed reference timestamps with `chrono`, so you see real output, not a promise.
+- Prefix routing: `cron:`, `regex:` (or `re:`), `jq:`, `sql:`, `date:` (or `datefmt:`,
+  `strftime:`) force a provider; a genuinely ambiguous request gets an honest
+  "please prefix" instead of a guess.
 - No key set: the popup tells you and links to Settings.
-- Provider down / bad key: you get a clear error with a Retry button — nothing fails silently.
+- Provider down / network trouble: a clear error with a **Retry** button. Bad or missing
+  key: a clear error with an **Open Settings** button — nothing fails silently.
 
 ---
 
@@ -229,6 +244,8 @@ src-tauri/src/
     cron.rs         cron provider: generate + REAL next-5-runs proof (croner)
     regex.rs        regex provider: proof = compile + run against test cases (fancy-regex)
     jq.rs           jq provider: proof = execute against the sample JSON (jaq)
+    sql.rs          sql provider: proof = execute on in-memory SQLite (rusqlite)
+    datefmt.rs      date-format provider: proof = render reference timestamps (chrono)
   platform/
     mod.rs          insert-at-cursor + clipboard save/restore (shared)
     windows.rs      focus capture / restore via Win32
@@ -244,13 +261,14 @@ src/                React popup + settings UI, proof panel, streaming
 ```
 
 Every artifact type is a **`Provider`** — it declares how to prompt, how to parse the model's
-JSON, and **how to prove** the result (which must actually run — never faked). Adding a
-provider is a new file in `providers/` plus one line in `registry()`; the core does not
-change. The full picture — trait contract, routing rules, proof invariants, wire contract,
+JSON, **how to prove** the result (which must actually run — never faked), and its own UI
+metadata (`hint()`/`example()`, served to the popup at runtime via `providers_meta`). Adding
+a provider is a new file in `providers/` plus one line in `registry()`; neither the core nor
+the frontend changes. The full picture — trait contract, routing rules, proof invariants, wire contract,
 insertion pipeline — is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), and there's a
 step-by-step provider walkthrough in [docs/adding-a-provider.md](docs/adding-a-provider.md).
 
-What's next (git provider, macOS focus capture, Wayland, auto-updates) lives in
+What's next (regex find-and-replace, macOS focus capture, Wayland, auto-updates) lives in
 [ROADMAP.md](ROADMAP.md).
 
 ---
@@ -258,12 +276,15 @@ What's next (git provider, macOS focus capture, Wayland, auto-updates) lives in
 ## Non-negotiables this build honors
 
 - **Proof is never faked.** Fire times come from the real `croner` engine, regexes are run
-  by `fancy-regex`, jq programs are executed by `jaq`; anything unprovable is shown as
+  by `fancy-regex`, jq programs are executed by `jaq`, SQL runs on real in-memory SQLite
+  (`rusqlite`), date formats are rendered by `chrono`; anything unprovable is shown as
   *unverified* with the reason.
 - **No LLM output is ever run in a shell.** Proof engines are in-process evaluators.
 - **Insertion lands in the originally-focused field** (captured before the popup opens),
-  and inserted text is sanitized to a single line — a multi-line artifact can never inject
-  an Enter keypress into your terminal.
+  and any artifact containing control characters — newlines included — is **rejected
+  outright** at both the generation and insertion boundaries rather than silently
+  flattened, so a multi-line artifact can never inject an Enter keypress into your
+  terminal.
 - **Honest clipboard handling.** When Attest pastes *for* you, your previous clipboard is
   saved and restored afterwards (content it can't faithfully re-create is never destroyed,
   and it tells you if it couldn't restore). When it must fall back to leaving the result on

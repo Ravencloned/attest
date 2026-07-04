@@ -10,7 +10,8 @@ at your cursor.
 - File: `docs/assets/demo.gif`
 - Size: **under 5 MB** (GitHub renders it inline; keep the repo light)
 - Dimensions: ~1000×650 recording area, exported at 700px wide is fine
-- Length: ~25–30 s total across three scenes
+- Length: ~25–30 s total across the three core scenes (~35 s with the
+  optional SQL scene)
 - Frame rate: 10–15 fps is plenty for UI
 
 ## Tools (Windows)
@@ -44,11 +45,17 @@ at your cursor.
 ## Scene 2 — the honesty moment (≈7 s)
 
 1. Press **Ctrl+Shift+A** again.
-2. Type an impossible schedule, e.g. `cron: every 90 minutes on February 30th`
-   and press **Enter**.
+2. Type: `cron: at 9am on February 30th` and press **Enter**.
 3. Hold ~2.5 s on the amber **⚠ Unverified** panel and its reason. This scene
    is the differentiator — do not cut it short.
 4. Press **Esc** to dismiss.
+
+> **Why this exact prompt:** `0 9 30 2 *` is a cron expression that *parses*
+> but can never fire (February 30th doesn't exist), so the proof engine
+> deterministically finds zero fire times and the panel is **guaranteed**
+> amber on every take. Interval-style asks ("every 90 minutes …") are flaky
+> on camera — the model may reinterpret them into something that fires, and
+> then there is no honesty moment to film.
 
 ## Scene 3 — an executed jq program (≈8 s)
 
@@ -59,10 +66,22 @@ at your cursor.
    and its real output (`"ada"`, `"lin"`).
 4. Press **Esc** (no need to insert this one).
 
+## Optional scene 4 — SQL, executed for real (≈8 s)
+
+Only if the size budget allows. It's the strongest "we actually run it" beat:
+
+1. Press **Ctrl+Shift+A**.
+2. Type: `sql: top 2 products by revenue from products(name, price, units_sold)`
+   and press **Enter**.
+3. Hold ~2.5 s on the proof panel: the statement ran on a real in-memory
+   SQLite database and the panel shows the actual result rows, not a claim.
+4. Press **Esc**.
+
 ## Export checklist
 
 - [ ] Under 5 MB
-- [ ] All three scenes present; the Unverified scene is clearly readable
+- [ ] Scenes 1–3 present (scene 4 only if the budget allows); the Unverified
+      scene is clearly readable
 - [ ] No API key, email, or personal paths visible anywhere in frame
 - [ ] Saved as `docs/assets/demo.gif`
 - [ ] Remove the `<!-- TODO -->` comment above the image in `README.md`

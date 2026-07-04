@@ -1,0 +1,90 @@
+# cargo-deny configuration for the Attest workspace (src-tauri).
+#
+# Run locally with:
+#   cargo deny --manifest-path src-tauri/Cargo.toml check advisories bans licenses sources
+# CI runs the same checks weekly and on every push/PR (see .github/workflows/ci.yml).
+#
+# Philosophy: advisories are the hard gate; the license allow-list is
+# deliberately permissive-broad (every license below is a well-known
+# permissive or weak-copyleft license already present in a typical
+# Tauri/reqwest/rusqlite dependency tree) so the job fails on genuinely
+# surprising licenses, not on routine dependency bumps.
+
+[graph]
+all-features = true
+
+# ---------------------------------------------------------------------------
+# Advisories (RUSTSEC)
+# ---------------------------------------------------------------------------
+[advisories]
+yanked = "deny"
+ignore = [
+    # --- The GTK3 bindings stack, pulled in by Tauri on Linux only. ---
+    # gtk-rs' GTK3 bindings were declared unmaintained in Jan 2024
+    # (upstream moved to GTK4), but Tauri 2's Linux backend (wry/webkit2gtk)
+    # still requires GTK3 — every Tauri 2 app carries these. They are
+    # "unmaintained" notices, not vulnerabilities, and will clear when Tauri
+    # moves off GTK3. Remove each id once `cargo deny check advisories`
+    # passes without it.
+    "RUSTSEC-2024-0411",
+    "RUSTSEC-2024-0412",
+    "RUSTSEC-2024-0413",
+    "RUSTSEC-2024-0414",
+    "RUSTSEC-2024-0415",
+    "RUSTSEC-2024-0416",
+    "RUSTSEC-2024-0417",
+    "RUSTSEC-2024-0418",
+    "RUSTSEC-2024-0419",
+    "RUSTSEC-2024-0420",
+    # glib < 0.20 unsoundness in `VariantStrIter` (attest doesn't iterate
+    # GVariant strings; glib is pinned to 0.18 by the Tauri GTK3 stack above).
+    "RUSTSEC-2024-0429",
+    # proc-macro-error is unmaintained (proc-macro build-time dependency of
+    # the GTK3 macros above; not present in shipped binaries' runtime paths).
+    "RUSTSEC-2024-0370",
+]
+
+# ---------------------------------------------------------------------------
+# Licenses
+# ---------------------------------------------------------------------------
+[licenses]
+# Every entry is permissive or weak-copyleft; nothing here imposes
+# obligations on Attest's MIT distribution. Additions belong in a PR that
+# names the crate needing them.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+    "CDLA-Permissive-2.0",
+    "CC0-1.0",
+    "BSL-1.0",
+    "OpenSSL",
+]
+confidence-threshold = 0.8
+# Note: `ring` 0.17.14 declares "Apache-2.0 AND ISC" as real SPDX metadata,
+# so no [[licenses.clarify]] entry is needed for it. "OpenSSL" stays in the
+# allow list for older ring/openssl-family crates a future bump might pull.
+
+# ---------------------------------------------------------------------------
+# Bans
+# ---------------------------------------------------------------------------
+[bans]
+# The Tauri tree inevitably carries duplicate minor versions; warn (visible
+# in the CI log) rather than fail the build over them.
+multiple-versions = "warn"
+wildcards = "deny"
+
+# ---------------------------------------------------------------------------
+# Sources
+# ---------------------------------------------------------------------------
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
