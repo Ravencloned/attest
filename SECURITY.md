@@ -6,9 +6,9 @@ key in the OS keychain — so we take reports seriously.
 ## Reporting a vulnerability
 
 Please **do not open a public issue** for security problems. Instead, use
-GitHub's [private vulnerability reporting](../../security/advisories/new) on
-this repository (or email the maintainer listed in the repo profile). You'll
-get an acknowledgement within a few days.
+GitHub's [private vulnerability reporting](https://github.com/yashnautiyal/attest/security/advisories/new) on
+this repository, or email the maintainer directly at
+**yashnautiyal76@gmail.com**. You'll get an acknowledgement within a few days.
 
 ## Scope — things we consider vulnerabilities
 
@@ -28,6 +28,10 @@ get an acknowledgement within a few days.
   Manager / macOS Keychain / Secret Service) and sent only as a bearer token
   to the user-configured base URL.
 - LLM output is parsed as JSON and evaluated only by in-process proof engines
-  (e.g. the `croner` cron parser). It is never passed to a shell.
+  (the `croner` cron parser, `fancy-regex`, the `jaq` jq engine). It is never
+  passed to a shell.
+- Inserted text is sanitized to a **single line** before any synthetic
+  keystrokes or paste — a multi-line artifact can never inject an Enter
+  keypress into a terminal (which would execute a command).
 - The webview has a strict CSP and a minimal Tauri capability set
   (`src-tauri/capabilities/default.json`).

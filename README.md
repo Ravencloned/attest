@@ -1,5 +1,12 @@
 # Attest
 
+[![CI](https://github.com/yashnautiyal/attest/actions/workflows/ci.yml/badge.svg)](https://github.com/yashnautiyal/attest/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/yashnautiyal/attest?include_prereleases)](https://github.com/yashnautiyal/attest/releases/latest)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![Windows](https://img.shields.io/badge/Windows-tier%201-brightgreen)
+![macOS](https://img.shields.io/badge/macOS-experimental-orange)
+![Linux (X11)](https://img.shields.io/badge/Linux%20X11-experimental-orange)
+
 > Turn plain English into the exact dev artifact you need — and **prove it's correct in
 > front of you** before it lands at your cursor, in any app.
 
@@ -9,10 +16,14 @@ actually run against your examples, jq is actually executed on your sample — b
 trust it. If it can't prove an answer, it says **"unverified."** It never dresses up an
 unproven answer as proven.
 
-**Phase 1 (this build): a genuinely usable cron generator with live proof.** Press a global
-hotkey anywhere, describe a schedule in plain English, watch Attest generate a cron
-expression and *compute the next 5 fire times in your timezone*, then insert it at your
-cursor in whatever app you were in.
+## Demo
+
+<!-- TODO: record docs/assets/demo.gif following the script in docs/DEMO.md
+     (three scenes: proven cron in VS Code, an honest Unverified moment, an
+     executed jq program). Keep it under 5 MB. -->
+<p align="center">
+  <img src="docs/assets/demo.gif" alt="Attest demo: hotkey, plain English, live proof, insert at cursor" width="700">
+</p>
 
 ---
 
@@ -30,14 +41,79 @@ cursor in whatever app you were in.
 
 ---
 
-## Requirements
+## Providers
 
-- **Windows 10/11** (primary target for Phase 1) or macOS. Linux may work but is untested.
+Each artifact type is a *provider* with its own proof. A proof is never a claim — it is
+the artifact actually being run:
+
+| Provider | Prefix | Proof | Status |
+|---|---|---|---|
+| **cron** | `cron:` | ✓ Next 5 fire times computed in your timezone by the real `croner` engine | Shipped |
+| **regex** | `regex:` / `re:` | ✓ Pattern compiled (`fancy-regex`) and actually run against positive *and* negative test cases | Shipped |
+| **jq** | `jq:` | ✓ Program actually executed against your sample JSON by an embedded jq engine (`jaq`) | Shipped |
+| **git** | `git:` | Planned — a generated command with a dry-run/explain proof | Planned ([ROADMAP](ROADMAP.md)) |
+
+Prefixes are optional for unambiguous requests. When Attest genuinely can't tell what you
+want, it doesn't guess — it asks you to prefix. Misrouting an ambiguous request would waste
+a round-trip and erode trust in the proof.
+
+---
+
+## Why not just ask ChatGPT?
+
+| | crontab.guru | A chatbot (ChatGPT etc.) | Raycast AI | **Attest** |
+|---|---|---|---|---|
+| Plain English in | — (you write the cron) | ✓ | ✓ | ✓ |
+| Answer **executed and verified** in front of you | Explains, doesn't schedule-test your intent | ✗ — you get text and a promise | ✗ | ✓ — fire times computed, regex run on cases, jq executed |
+| Admits when it can't verify | n/a | ✗ | ✗ | ✓ — amber **Unverified** with the reason |
+| Lands at your original cursor, in any app | ✗ copy/paste | ✗ copy/paste | Partially (its own UI) | ✓ — typed into the field you came from |
+| Works with free/self-hosted models | n/a | Depends | ✗ | ✓ — any OpenAI-compatible endpoint |
+
+The pitch is not "smarter answers". It's that you never have to *take Attest's word for it* —
+and you never leave the app you were working in.
+
+---
+
+## Download
+
+Installers for each release are on the
+[GitHub Releases page](https://github.com/yashnautiyal/attest/releases):
+
+- **Windows:** `.msi` or `.exe` (NSIS)
+- **macOS:** `.dmg`
+- **Linux:** `.deb` or `.AppImage` (experimental — see platform support below)
+
+Binaries are currently **unsigned**, so Windows SmartScreen and macOS Gatekeeper will warn
+on first launch:
+
+- Windows: *More info → Run anyway*.
+- macOS: right-click the app → *Open* (or allow it under *Privacy & Security*).
+
+Prefer building from source? See [Setup](#setup) below — it's two commands.
+
+---
+
+## Platform support (honest)
+
+| Platform | Status | Notes |
+|---|---|---|
+| **Windows 10/11** | **Tier 1 — fully supported** | Focus capture/restore, direct typing via `SendInput`, admin-window detection, clipboard fallback. |
+| **macOS** | **Experimental** | Insertion requires the Accessibility permission. Focus-restore is incomplete (no AX-based focus capture yet), so insertion can miss the original field — the clipboard fallback always works and tells you. |
+| **Linux (X11)** | **Experimental** | Global shortcut and synthetic input generally work under X11 (`libxdo`). Untested across desktop environments. |
+| **Linux (Wayland)** | **Unsupported** | Wayland restricts both global shortcuts and synthetic input by design. See [ROADMAP](ROADMAP.md) for the plan. |
+
+---
+
+## Requirements (building from source)
+
 - [Node.js](https://nodejs.org/) 18+ and npm.
 - [Rust](https://rustup.rs/) (stable) with the MSVC toolchain on Windows.
 - On Windows: **WebView2** runtime (preinstalled on Windows 11).
 - On Windows: **Visual Studio Build Tools** with the "Desktop development with C++" workload.
-- A **free** LLM API key (Groq or Google Gemini — see below).
+- On Linux: the Tauri system packages plus `libxdo-dev` (see `.github/workflows/ci.yml`
+  for the exact `apt` list).
+- A **free** LLM API key (Groq or Google Gemini — see below), or a self-hosted
+  OpenAI-compatible endpoint.
 
 ---
 
@@ -58,7 +134,7 @@ window — it's summoned by the hotkey). Right-click the tray icon for Settings 
 To produce installers instead:
 
 ```bash
-npm run tauri build      # outputs .msi/.exe (Windows) or .dmg (macOS)
+npm run tauri build      # .msi/.exe (Windows), .dmg (macOS), .deb/.AppImage (Linux)
 ```
 
 ---
@@ -81,14 +157,16 @@ Then, in Attest:
 Your key is stored **only in the OS keychain** (Windows Credential Manager / macOS Keychain).
 It is never written to disk in plaintext and never logged.
 
+Self-hosting a model? Plain-`http` base URLs are allowed for localhost and
+Tailscale/CGNAT ranges, so a box running llama.cpp or Ollama on your tailnet works.
+
 ---
 
 ## Permissions
 
 ### Windows
 No special permissions are required. Attest uses standard `SendInput` to type into the
-focused app and reads the foreground window to know where to insert. Windows SmartScreen may
-warn on first launch of an unsigned dev build — choose *More info → Run anyway*.
+focused app and reads the foreground window to know where to insert.
 
 ### macOS
 macOS gates synthetic keystrokes and foreground control. On first use you'll need to grant:
@@ -102,9 +180,9 @@ contents are restored.
 
 ---
 
-## Test the cron flow end-to-end
+## Try it end-to-end
 
-1. Start the app (`npm start`) and set your API key in Settings.
+1. Start the app and set your API key in Settings.
 2. Open any text field (a code editor, a notepad, a chat box) and click into it.
 3. Press **Ctrl+Shift+A**. The popup appears at your cursor.
 4. Type: `every weekday at 6pm` and press **Enter**.
@@ -112,8 +190,8 @@ contents are restored.
    - the generated expression, e.g. `0 18 * * 1-5`
    - a green **✓ Proven** panel listing the **next 5 fire times** in your timezone, each with
      a human "in 2d 3h" style hint.
-6. Press **Ctrl/Cmd+Enter** (or click **Accept & insert**). The expression is typed into the
-   field you were in at step 2.
+6. Press **Enter** again (or **Ctrl/Cmd+Enter**, or click **Accept & insert**). The
+   expression is typed into the field you were in at step 2.
 7. Press **Esc** anytime to cancel.
 
 **Try the honesty of the proof:** ask for something impossible or contradictory, or force a
@@ -121,13 +199,18 @@ bogus expression — if the expression can't be evaluated, the panel turns amber
 **⚠ Unverified** with the reason, instead of pretending it's correct.
 
 Other things to try:
-- Prefix routing: start your query with `cron:` to force the cron provider.
+- `regex: match ISO 8601 dates like 2026-07-04 but not 2026-13-40` — watch the pattern get
+  run against the test cases, pass and fail markers included.
+- `jq: get the names from {"users":[{"name":"ada"},{"name":"lin"}]}` — the program is
+  executed and the real output shown.
+- Prefix routing: `cron:`, `regex:` (or `re:`), `jq:` force a provider; a genuinely
+  ambiguous request gets an honest "please prefix" instead of a guess.
 - No key set: the popup tells you and links to Settings.
 - Provider down / bad key: you get a clear error with a Retry button — nothing fails silently.
 
 ---
 
-## Architecture (and why it's ready for Phase 2)
+## Architecture
 
 ```
 src-tauri/src/
@@ -137,31 +220,43 @@ src-tauri/src/
   providers/
     mod.rs          Provider trait + routing (prefix + confidence) + registry
     cron.rs         cron provider: generate + REAL next-5-runs proof (croner)
+    regex.rs        regex provider: proof = compile + run against test cases (fancy-regex)
+    jq.rs           jq provider: proof = execute against the sample JSON (jaq)
   platform/
     mod.rs          insert-at-cursor + clipboard save/restore (shared)
     windows.rs      focus capture / restore via Win32
     unix.rs         macOS/Linux seam
   secrets.rs        API key in the OS keychain (keyring)
-  settings.rs       non-secret settings as JSON in the app config dir
+  settings.rs       non-secret settings as JSON in the app config dir (atomic writes)
   popup.rs          cursor-positioned, clamped popup show/hide
+  hotkey.rs         global-shortcut registration
+  state.rs          shared app state (generation ids, focus handle)
   model.rs          serde types — the IPC contract (mirrors src/types.ts)
   error.rs          typed errors -> { code, message } for the UI
 src/                React popup + settings UI, proof panel, streaming
 ```
 
 Every artifact type is a **`Provider`** — it declares how to prompt, how to parse the model's
-JSON, and **how to prove** the result (which must actually run — never faked). Adding regex,
-jq, or git in Phase 2/3 is a new file in `providers/` plus one line in `registry()`; the core
-does not change.
+JSON, and **how to prove** the result (which must actually run — never faked). Adding a
+provider is a new file in `providers/` plus one line in `registry()`; the core does not
+change. The full picture — trait contract, routing rules, proof invariants, wire contract,
+insertion pipeline — is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), and there's a
+step-by-step provider walkthrough in [docs/adding-a-provider.md](docs/adding-a-provider.md).
+
+What's next (git provider, macOS focus capture, Wayland, auto-updates) lives in
+[ROADMAP.md](ROADMAP.md).
 
 ---
 
 ## Non-negotiables this build honors
 
-- **Proof is never faked.** cron fire times are computed by the real `croner` engine;
-  anything unprovable is shown as *unverified*.
-- **No LLM output is ever run in a shell.**
-- **Insertion lands in the originally-focused field** (captured before the popup opens).
+- **Proof is never faked.** Fire times come from the real `croner` engine, regexes are run
+  by `fancy-regex`, jq programs are executed by `jaq`; anything unprovable is shown as
+  *unverified* with the reason.
+- **No LLM output is ever run in a shell.** Proof engines are in-process evaluators.
+- **Insertion lands in the originally-focused field** (captured before the popup opens),
+  and inserted text is sanitized to a single line — a multi-line artifact can never inject
+  an Enter keypress into your terminal.
 - **The clipboard is saved and restored** on every clipboard use.
 - **Keys live only in the OS keychain** — never hardcoded, on disk, or logged.
 - **Real error handling** for LLM-down, bad/missing key, malformed output, blocked insertion,
@@ -171,4 +266,8 @@ does not change.
 
 ## License
 
-MIT.
+MIT — see [LICENSE](LICENSE).
+
+*Note:* the app config enables Tauri's `macOSPrivateApi` (needed for the transparent,
+always-on-top popup). Private API use bars Mac App Store distribution; macOS builds are
+direct-download only.

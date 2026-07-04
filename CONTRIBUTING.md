@@ -30,27 +30,37 @@ Useful checks before you push (CI runs all of these):
 
 ```bash
 npx tsc --noEmit                                  # frontend types
+npm run lint                                      # frontend lint (eslint)
+npm test                                          # frontend tests (vitest)
 npm run build                                     # frontend build
 cargo fmt --check    --manifest-path src-tauri/Cargo.toml
 cargo clippy         --manifest-path src-tauri/Cargo.toml -- -D warnings
 cargo test           --manifest-path src-tauri/Cargo.toml
 ```
 
-## Adding a proof provider (regex, jq, git, …)
+## Adding a proof provider (git, sql, …)
 
 This is the most valuable kind of contribution. A provider is one file in
 `src-tauri/src/providers/` implementing the `Provider` trait, plus one line in
-`registry()`:
+`registry()`. The full walkthrough — with `regex.rs` as the worked example —
+is in **[docs/adding-a-provider.md](docs/adding-a-provider.md)**; `cron.rs`,
+`regex.rs` and `jq.rs` are the reference implementations to read first.
 
-1. `id()` — stable id, also the explicit prefix users type (`re:`, `jq:`).
-2. `detect()` — confidence score for prefix-less routing.
-3. `build_messages()` — the prompt. Ask for strict JSON with an exact shape.
+The short version:
+
+1. `id()` / `aliases()` — stable id, also the explicit prefix users type
+   (`regex:` / `re:`, `jq:`).
+2. `detect()` — conservative confidence score for prefix-less routing.
+3. `build_messages()` — the prompt. Ask for strict JSON with an exact shape,
+   including whatever the proof needs (e.g. test cases).
 4. `parse()` — turn model JSON into an `Artifact` (use `llm::extract_json`).
 5. `prove()` — **actually evaluate the artifact** and return a `Proof`.
    Return `Proof::unverified(..)` for anything you can't genuinely verify.
 
-Add unit tests for `prove()` covering: a valid artifact, an invalid one, and
-at least one adversarial case (e.g. an expression that parses but never fires).
+Add unit tests for `prove()` covering: a valid artifact, an invalid one, at
+least one adversarial case (e.g. an expression that parses but never fires),
+and a **proof-must-fail** case — a plausible-but-wrong artifact that your
+proof demonstrably catches.
 
 ## Pull requests
 
