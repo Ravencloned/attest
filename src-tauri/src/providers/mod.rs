@@ -113,7 +113,9 @@ pub fn route<'p>(
     let mut best: Option<(&'p dyn Provider, f32)> = None;
     for p in providers {
         let score = p.detect(input);
-        if best.is_none_or(|(_, s)| score > s) {
+        // (map_or, not Option::is_none_or: the latter is stable only since
+        // Rust 1.82 and this crate's MSRV is 1.77.)
+        if best.map_or(true, |(_, s)| score > s) {
             best = Some((p.as_ref(), score));
         }
     }
@@ -138,5 +140,104 @@ fn prefix_hint(providers: &[Box<dyn Provider>]) -> String {
             ids[..ids.len() - 1].join(", "),
             ids[ids.len() - 1]
         ),
+    }
+}
+
+#[cfg(test)]
+mod routing_tests {
+    use super::*;
+
+    #[test]
+    fn explicit_prefix_forces_provider_and_strips_itself() {
+        let r = route(registry(), "cron: every friday at 6pm", None).unwrap();
+        assert_eq!(r.provider.id(), "cron");
+        assert_eq!(r.cleaned_input, "every friday at 6pm");
+    }
+
+    #[test]
+    fn alias_prefix_routes_to_the_owning_provider() {
+        let r = route(registry(), "re: match an email address", None).unwrap();
+        assert_eq!(r.provider.id(), "regex");
+        assert_eq!(r.cleaned_input, "match an email address");
+    }
+
+    #[test]
+    fn prefix_matching_is_case_insensitive() {
+        let r = route(registry(), "CRON: every monday", None).unwrap();
+        assert_eq!(r.provider.id(), "cron");
+    }
+
+    #[test]
+    fn unknown_short_prefix_is_content_not_a_prefix() {
+        // "9:30 every day" starts with a short token before ':' that is not a
+        // provider — it must NOT be eaten; scoring sees the full input (cron
+        // keywords "every"/"day" route it) and the 9:30 survives.
+        let r = route(registry(), "9:30 every day", None).unwrap();
+        assert_eq!(r.provider.id(), "cron");
+        assert_eq!(r.cleaned_input, "9:30 every day");
+    }
+
+    #[test]
+    fn forced_provider_wins_regardless_of_content() {
+        let r = route(registry(), "totally opaque gibberish", Some("cron")).unwrap();
+        assert_eq!(r.provider.id(), "cron");
+        assert_eq!(r.cleaned_input, "totally opaque gibberish");
+    }
+
+    #[test]
+    fn forced_unknown_provider_is_no_provider() {
+        match route(registry(), "every friday", Some("nonesuch")) {
+            Err(AppError::NoProvider) => {}
+            Err(other) => panic!("expected NoProvider, got {other:?}"),
+            Ok(r) => panic!("expected an error, routed to {}", r.provider.id()),
+        }
+    }
+
+    #[test]
+    fn below_min_confidence_refuses_to_guess() {
+        match route(registry(), "hello world", None) {
+            Err(AppError::Ambiguous(hint)) => {
+                // The hint must name real registered prefixes.
+                assert!(hint.contains("`cron:`"), "hint was: {hint}");
+            }
+            Err(other) => panic!("expected Ambiguous, got {other:?}"),
+            Ok(r) => panic!("expected Ambiguous, routed to {}", r.provider.id()),
+        }
+    }
+
+    /// Alias honoring must hold for ANY provider implementing the trait, not
+    /// just the ones registered today — pin it with a local test provider.
+    struct AliasedFake;
+    impl Provider for AliasedFake {
+        fn id(&self) -> &'static str {
+            "fake"
+        }
+        fn aliases(&self) -> &'static [&'static str] {
+            &["fk", "faux"]
+        }
+        fn detect(&self, _input: &str) -> f32 {
+            0.0
+        }
+        fn build_messages(&self, _input: &str, _tz: &str) -> Vec<Message> {
+            vec![]
+        }
+        fn parse(&self, _raw: &str, _input: &str, _tz: &str) -> AppResult<Artifact> {
+            Ok(Artifact::new("fake", "", ""))
+        }
+        fn prove(&self, _artifact: &Artifact) -> Proof {
+            Proof::unverified("fake", "", "test provider")
+        }
+    }
+
+    #[test]
+    fn aliases_from_the_trait_are_honored() {
+        let providers: Vec<Box<dyn Provider>> = vec![Box::new(AliasedFake)];
+        for prefix in ["fake", "fk", "faux"] {
+            let r = route(&providers, &format!("{prefix}: do the thing"), None).unwrap();
+            assert_eq!(r.provider.id(), "fake", "prefix `{prefix}:`");
+            assert_eq!(r.cleaned_input, "do the thing");
+        }
+        // A non-alias still refuses (detect() is 0.0 -> below MIN_CONFIDENCE).
+        assert!(route(&providers, "zz: do the thing", None).is_err());
     }
 }
