@@ -5,12 +5,20 @@ import type {
   Settings,
   InsertOutcome,
   AppError,
+  KeyStatus,
 } from "./types";
 
 /** Normalize whatever Rust throws into an AppError with a message we can show. */
 export function toAppError(e: unknown): AppError {
-  if (e && typeof e === "object" && "code" in e && "message" in e) {
-    return e as AppError;
+  if (
+    e &&
+    typeof e === "object" &&
+    "code" in e &&
+    "message" in e &&
+    typeof e.code === "string" &&
+    typeof e.message === "string"
+  ) {
+    return { code: e.code, message: e.message };
   }
   return { code: "unknown", message: String(e) };
 }
@@ -43,8 +51,8 @@ export async function saveSettings(settings: Settings): Promise<void> {
   return invoke("save_settings", { settings });
 }
 
-export async function hasApiKey(): Promise<boolean> {
-  return invoke<boolean>("has_api_key");
+export async function keyStatus(): Promise<KeyStatus> {
+  return invoke<KeyStatus>("key_status");
 }
 
 export async function saveApiKey(key: string): Promise<void> {

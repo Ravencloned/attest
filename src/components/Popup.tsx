@@ -4,12 +4,18 @@ import {
   generate,
   acceptAndInsert,
   cancelPopup,
-  hasApiKey,
+  keyStatus,
   openSettingsWindow,
   toAppError,
 } from "../api";
 import type { GenChunk, GenerationResult, InsertOutcome } from "../types";
-import { EVT_GEN_CHUNK, EVT_POPUP_SHOWN } from "../types";
+import {
+  EVT_GEN_CHUNK,
+  EVT_POPUP_SHOWN,
+  RETRIABLE_CODES,
+  KEY_ERROR_CODES,
+} from "../types";
+import { detectPrefix, PROVIDER_HINTS, PROVIDER_EXAMPLES } from "../prefix";
 import ProofPanel from "./ProofPanel";
 import { useAutosize } from "../useAutosize";
 
@@ -19,15 +25,8 @@ type Status =
   | { kind: "result"; result: GenerationResult }
   | { kind: "inserting" }
   | { kind: "inserted"; outcome: InsertOutcome }
-  | { kind: "error"; message: string; retriable: boolean }
-  | { kind: "needs-key" };
-
-const PROVIDER_HINTS: Record<string, string> = {
-  cron: "cron schedule",
-  regex: "regular expression",
-  jq: "jq filter",
-  git: "git command",
-};
+  | { kind: "error"; code: string; message: string }
+  | { kind: "needs-key"; keychainError: string | null };
 
 export default function Popup() {
   const [input, setInput] = useState("");
@@ -37,6 +36,15 @@ export default function Popup() {
   const rootRef = useAutosize();
   // Guards against a stale generation resolving after the user reset the popup.
   const genSeq = useRef(0);
+  // Pending post-accept reset — must never fire into a fresh popup session.
+  const resetTimer = useRef<number | null>(null);
+
+  const clearResetTimer = useCallback(() => {
+    if (resetTimer.current !== null) {
+      window.clearTimeout(resetTimer.current);
+      resetTimer.current = null;
+    }
+  }, []);
 
   const focusInput = useCallback(() => {
     // Defer so the element is mounted/visible first.
@@ -45,17 +53,27 @@ export default function Popup() {
 
   const reset = useCallback(() => {
     genSeq.current += 1;
+    clearResetTimer();
     setInput("");
     setStream("");
     setStatus({ kind: "idle" });
     focusInput();
-  }, [focusInput]);
+  }, [clearResetTimer, focusInput]);
 
-  // Verify a key is configured whenever the popup is (re)shown.
+  // Verify a key is configured whenever the popup is (re)shown. A slow resolve
+  // must not clobber a state the user has since moved into, so only the
+  // idle/needs-key states may be rewritten.
   const checkKey = useCallback(async () => {
     try {
-      const ok = await hasApiKey();
-      if (!ok) setStatus({ kind: "needs-key" });
+      const ks = await keyStatus();
+      setStatus((s) => {
+        if (s.kind !== "idle" && s.kind !== "needs-key") return s;
+        if (ks.keychainError !== null) {
+          return { kind: "needs-key", keychainError: ks.keychainError };
+        }
+        if (!ks.present) return { kind: "needs-key", keychainError: null };
+        return s.kind === "needs-key" ? { kind: "idle" } : s;
+      });
     } catch {
       /* keychain unavailable — surfaced later on generate */
     }
@@ -77,13 +95,15 @@ export default function Popup() {
     });
 
     return () => {
+      clearResetTimer();
       void unlistenChunk.then((f) => f());
       void unlistenShown.then((f) => f());
     };
-  }, [focusInput, checkKey, reset]);
+  }, [focusInput, checkKey, reset, clearResetTimer]);
 
   const cancel = useCallback(async () => {
     genSeq.current += 1;
+    clearResetTimer();
     setStatus({ kind: "idle" });
     setStream("");
     setInput("");
@@ -92,12 +112,13 @@ export default function Popup() {
     } catch {
       /* window hide is best-effort */
     }
-  }, []);
+  }, [clearResetTimer]);
 
   const runGenerate = useCallback(async () => {
     const trimmed = input.trim();
     if (!trimmed) return;
     const seq = ++genSeq.current;
+    clearResetTimer();
     setStream("");
     setStatus({ kind: "generating" });
     try {
@@ -108,16 +129,12 @@ export default function Popup() {
       if (seq !== genSeq.current) return;
       const err = toAppError(e);
       if (err.code === "no_api_key") {
-        setStatus({ kind: "needs-key" });
+        setStatus({ kind: "needs-key", keychainError: null });
       } else {
-        const retriable =
-          err.code === "provider_unavailable" ||
-          err.code === "malformed_output" ||
-          err.code === "network";
-        setStatus({ kind: "error", message: err.message, retriable });
+        setStatus({ kind: "error", code: err.code, message: err.message });
       }
     }
-  }, [input]);
+  }, [input, clearResetTimer]);
 
   const accept = useCallback(async () => {
     if (status.kind !== "result") return;
@@ -130,13 +147,36 @@ export default function Popup() {
       // Clipboard fallback: Rust re-shows the popup with the "press Ctrl/Cmd+V"
       // notice — keep it up until the user dismisses (Esc) so they can read it.
       if (outcome.method !== "clipboard") {
-        window.setTimeout(() => reset(), 1200);
+        clearResetTimer();
+        resetTimer.current = window.setTimeout(() => {
+          resetTimer.current = null;
+          reset();
+        }, 1200);
       }
     } catch (e) {
       const err = toAppError(e);
-      setStatus({ kind: "error", message: err.message, retriable: false });
+      setStatus({ kind: "error", code: err.code, message: err.message });
     }
-  }, [status, reset]);
+  }, [status, reset, clearResetTimer]);
+
+  // Fill the input with an example query (idle hint chips).
+  const fillExample = useCallback(
+    (text: string) => {
+      setInput(text);
+      focusInput();
+    },
+    [focusInput]
+  );
+
+  // Prepend a provider prefix to disambiguate (ambiguous-error chips).
+  const applyPrefix = useCallback(
+    (prefix: string) => {
+      setInput((v) => `${prefix} ${v.trimStart()}`);
+      setStatus({ kind: "idle" });
+      focusInput();
+    },
+    [focusInput]
+  );
 
   // Global key handling.
   useEffect(() => {
@@ -150,11 +190,17 @@ export default function Popup() {
     return () => window.removeEventListener("keydown", onKey);
   }, [cancel]);
 
+  // Enter: generate when idle/errored, accept when a result is showing, and
+  // never restart a generation that is already in flight.
   const onInputKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === "Enter" && !e.shiftKey) {
-      e.preventDefault();
-      void runGenerate();
+    if (e.key !== "Enter" || e.shiftKey) return;
+    e.preventDefault();
+    if (status.kind === "generating" || status.kind === "inserting") return;
+    if (status.kind === "result") {
+      void accept();
+      return;
     }
+    void runGenerate();
   };
 
   const detectedPrefix = detectPrefix(input);
@@ -165,16 +211,17 @@ export default function Popup() {
         <span className="brand">Attest</span>
         {detectedPrefix && (
           <span className="chip chip--provider">
-            {PROVIDER_HINTS[detectedPrefix] ?? detectedPrefix}
+            {PROVIDER_HINTS[detectedPrefix]}
           </span>
         )}
         <span className="spacer" />
         <button
           className="iconbtn"
           title="Settings"
+          aria-label="Open settings"
           onClick={() => void openSettingsWindow()}
         >
-          ⚙
+          <span aria-hidden="true">⚙</span>
         </button>
       </div>
 
@@ -182,6 +229,7 @@ export default function Popup() {
         <textarea
           ref={inputRef}
           value={input}
+          aria-label="Describe the artifact to generate"
           placeholder="Describe it in plain English…  e.g. every weekday at 6pm IST"
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={onInputKeyDown}
@@ -198,17 +246,21 @@ export default function Popup() {
         </button>
       </div>
 
-      <Body
-        status={status}
-        stream={stream}
-        onAccept={accept}
-        onRetry={runGenerate}
-        onOpenSettings={() => void openSettingsWindow()}
-        onDismiss={cancel}
-      />
+      <div className="popup__body">
+        <Body
+          status={status}
+          stream={stream}
+          onAccept={accept}
+          onRetry={runGenerate}
+          onOpenSettings={() => void openSettingsWindow()}
+          onDismiss={cancel}
+          onFillExample={fillExample}
+          onApplyPrefix={applyPrefix}
+        />
+      </div>
 
       <div className="popup__hint">
-        <kbd>Enter</kbd> generate · <kbd>⌘/Ctrl+Enter</kbd> accept ·{" "}
+        <kbd>Enter</kbd> generate / accept · <kbd>⌘/Ctrl+Enter</kbd> accept ·{" "}
         <kbd>Esc</kbd> cancel
       </div>
     </div>
@@ -222,6 +274,8 @@ function Body({
   onRetry,
   onOpenSettings,
   onDismiss,
+  onFillExample,
+  onApplyPrefix,
 }: {
   status: Status;
   stream: string;
@@ -229,31 +283,94 @@ function Body({
   onRetry: () => void;
   onOpenSettings: () => void;
   onDismiss: () => void;
+  onFillExample: (text: string) => void;
+  onApplyPrefix: (prefix: string) => void;
 }) {
-  // Accept on Ctrl/Cmd+Enter when a result is showing.
+  const streamRef = useRef<HTMLPreElement>(null);
+  const [copied, setCopied] = useState(false);
+  const copiedTimer = useRef<number | null>(null);
+
+  // Accept on (Ctrl/Cmd+)Enter when a result is showing. The textarea handles
+  // its own Enter (and preventDefaults), and a focused button keeps plain
+  // Enter for its own activation.
   useEffect(() => {
     if (status.kind !== "result") return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
-        e.preventDefault();
-        onAccept();
+      if (e.key !== "Enter" || e.shiftKey || e.defaultPrevented) return;
+      if (
+        !(e.metaKey || e.ctrlKey) &&
+        e.target instanceof Element &&
+        e.target.closest("button")
+      ) {
+        return;
       }
+      e.preventDefault();
+      onAccept();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [status, onAccept]);
 
+  // Keep the streaming preview pinned to the newest chunk.
+  useEffect(() => {
+    const el = streamRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [stream]);
+
+  useEffect(() => {
+    setCopied(false);
+    return () => {
+      if (copiedTimer.current !== null) {
+        window.clearTimeout(copiedTimer.current);
+      }
+    };
+  }, [status]);
+
+  const copy = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      if (copiedTimer.current !== null) {
+        window.clearTimeout(copiedTimer.current);
+      }
+      copiedTimer.current = window.setTimeout(() => setCopied(false), 1500);
+    } catch {
+      /* clipboard denied — the Accept path still works */
+    }
+  };
+
   switch (status.kind) {
     case "idle":
-      return null;
+      return (
+        <div className="panel panel--hints">
+          <div className="panel__title">Try one of these</div>
+          <div className="chips">
+            {PROVIDER_EXAMPLES.map((ex) => (
+              <button
+                key={ex.id}
+                className="chip chip--action"
+                onClick={() => onFillExample(ex.example)}
+              >
+                {ex.example}
+              </button>
+            ))}
+          </div>
+        </div>
+      );
 
     case "needs-key":
       return (
-        <div className="panel panel--warn">
-          <div className="panel__title">No API key configured</div>
+        <div className="panel panel--warn" role="status" aria-live="polite">
+          <div className="panel__title">
+            {status.keychainError !== null
+              ? "Keychain unavailable"
+              : "No API key configured"}
+          </div>
           <p>
-            Attest needs a free LLM API key (Groq or Gemini) to generate
-            artifacts. Your key is stored in the OS keychain — never on disk.
+            {status.keychainError !== null
+              ? `Keychain unavailable: ${status.keychainError}`
+              : "Attest needs a free LLM API key (Groq or Gemini) to generate " +
+                "artifacts. Your key is stored in the OS keychain — never on disk."}
           </p>
           <button className="primary" onClick={onOpenSettings}>
             Open Settings
@@ -263,11 +380,15 @@ function Body({
 
     case "generating":
       return (
-        <div className="panel">
+        <div className="panel" role="status" aria-live="polite">
           <div className="panel__title">
-            <span className="dot dot--pulse" /> Generating…
+            <span className="dot dot--pulse" aria-hidden="true" /> Generating…
           </div>
-          {stream && <pre className="stream">{stream}</pre>}
+          {stream && (
+            <pre className="stream" ref={streamRef}>
+              {stream}
+            </pre>
+          )}
         </div>
       );
 
@@ -290,6 +411,13 @@ function Body({
             >
               Accept &amp; insert
             </button>
+            <button
+              className="ghost"
+              onClick={() => void copy(artifact.content)}
+              disabled={artifact.content.length === 0}
+            >
+              {copied ? "Copied" : "Copy"}
+            </button>
             <button className="ghost" onClick={onDismiss}>
               Cancel
             </button>
@@ -300,41 +428,58 @@ function Body({
 
     case "inserting":
       return (
-        <div className="panel">
+        <div className="panel" role="status" aria-live="polite">
           <div className="panel__title">
-            <span className="dot dot--pulse" /> Inserting…
+            <span className="dot dot--pulse" aria-hidden="true" /> Inserting…
           </div>
         </div>
       );
 
     case "inserted":
       return (
-        <div className="panel panel--ok">
-          <div className="panel__title">✓ Inserted</div>
+        <div className="panel panel--ok" role="status" aria-live="polite">
+          <div className="panel__title">
+            <span aria-hidden="true">✓</span> Inserted
+          </div>
           <p>{status.outcome.message}</p>
         </div>
       );
 
     case "error":
       return (
-        <div className="panel panel--err">
+        <div className="panel panel--err" role="alert">
           <div className="panel__title">Something went wrong</div>
           <p>{status.message}</p>
-          {status.retriable && (
-            <button className="primary" onClick={onRetry}>
-              Retry
-            </button>
+          {status.code === "ambiguous" && (
+            <div className="chips">
+              {PROVIDER_EXAMPLES.map((ex) => (
+                <button
+                  key={ex.id}
+                  className="chip chip--action"
+                  title={`e.g. ${ex.example}`}
+                  onClick={() => onApplyPrefix(`${ex.id}:`)}
+                >
+                  {ex.id}:
+                </button>
+              ))}
+            </div>
+          )}
+          {(RETRIABLE_CODES.has(status.code) ||
+            KEY_ERROR_CODES.has(status.code)) && (
+            <div className="actions">
+              {RETRIABLE_CODES.has(status.code) && (
+                <button className="primary" onClick={onRetry}>
+                  Retry
+                </button>
+              )}
+              {KEY_ERROR_CODES.has(status.code) && (
+                <button className="primary" onClick={onOpenSettings}>
+                  Open Settings
+                </button>
+              )}
+            </div>
           )}
         </div>
       );
   }
-}
-
-/** Mirror of the Rust prefix router, for the live badge only. */
-function detectPrefix(input: string): string | null {
-  const m = input.match(/^\s*(cron|re|regex|jq|git)\s*:/i);
-  if (!m) return null;
-  const p = m[1].toLowerCase();
-  if (p === "re" || p === "regex") return "regex";
-  return p;
 }

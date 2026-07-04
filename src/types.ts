@@ -1,7 +1,9 @@
 // Shared IPC contract between the React frontend and the Rust core.
 // These shapes MUST stay in sync with the serde structs in src-tauri/src/model.rs.
 
-export type ProviderId = "cron" | "regex" | "jq" | "git";
+// "git" is a planned provider, not yet registered — keep it out of the union
+// so the UI can't advertise something the Rust core won't route.
+export type ProviderId = "cron" | "regex" | "jq";
 
 /** A generated artifact — the thing we may insert at the cursor. */
 export interface Artifact {
@@ -41,10 +43,47 @@ export interface GenerationResult {
   raw?: string | null;
 }
 
-/** Structured error returned by Rust commands. */
+/** Every `code` the Rust core can emit (error.rs::AppError::code). */
+export type ErrorCode =
+  | "no_api_key"
+  | "bad_api_key"
+  | "provider_unavailable"
+  | "network"
+  | "malformed_output"
+  | "no_provider"
+  | "ambiguous"
+  | "keychain"
+  | "settings"
+  | "insert"
+  | "cancelled"
+  | "unknown";
+
+/** Structured error returned by Rust commands. `code` stays `string` on the
+ * wire so an unrecognized code degrades to the generic error panel. */
 export interface AppError {
   code: string;
   message: string;
+}
+
+/** Codes where retrying the same input can plausibly succeed. "ambiguous" is
+ * NOT retriable — it needs a prefix, so the UI offers prefix chips instead. */
+export const RETRIABLE_CODES: ReadonlySet<string> = new Set<ErrorCode>([
+  "provider_unavailable",
+  "malformed_output",
+  "network",
+]);
+
+/** Codes whose fix lives in the Settings window. */
+export const KEY_ERROR_CODES: ReadonlySet<string> = new Set<ErrorCode>([
+  "bad_api_key",
+  "keychain",
+]);
+
+/** Result of the `key_status` command. */
+export interface KeyStatus {
+  present: boolean;
+  /** Non-null when the OS keychain itself failed (distinct from "no key"). */
+  keychainError: string | null;
 }
 
 export interface Settings {
