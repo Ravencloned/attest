@@ -2,15 +2,68 @@
 
 use crate::error::{AppError, AppResult};
 use crate::llm::{stream_chat, ChatConfig};
-use crate::model::{GenChunk, GenerationResult, InsertOutcome, KeyStatus, Settings};
+use crate::model::{
+    Artifact, GenChunk, GenerationResult, InsertOutcome, KeyStatus, Proof, Settings,
+};
 use crate::popup;
-use crate::providers::{registry, route};
+use crate::providers::{registry, route, Provider};
 use crate::state::{lock_or_recover, AppState};
 use crate::{hotkey, platform, secrets, settings as settings_store};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_log::log;
 
 const EVT_GEN_CHUNK: &str = "attest://gen-chunk";
+
+/// Hard cap on how long a proof may run before we refuse to attest.
+const PROOF_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Run `provider.prove(artifact)` on a blocking thread with a hard timeout.
+///
+/// Proofs execute model-shaped programs (jq especially) that can be
+/// pathologically slow — e.g. `reduce range(0; 1e10) as $x (0; .+1)` or
+/// `last(repeat(.))` — so never run them inline on a tokio worker: that would
+/// pin the runtime and hang the popup with no way to Esc out. On timeout the
+/// artifact comes back with an honest unverified proof — refusing to verify
+/// is honest; hanging (or faking success) is not.
+///
+/// Residual limitation: a timed-out proof thread lingers until its
+/// computation actually ends (threads can't be killed safely). Full
+/// containment would need running proofs in a subprocess.
+async fn prove_with_timeout(
+    provider: &'static dyn Provider,
+    artifact: &Artifact,
+    timeout: std::time::Duration,
+) -> Proof {
+    let proof_artifact = artifact.clone();
+    match tokio::time::timeout(
+        timeout,
+        tauri::async_runtime::spawn_blocking(move || provider.prove(&proof_artifact)),
+    )
+    .await
+    {
+        Ok(Ok(proof)) => proof,
+        Ok(Err(join_err)) => {
+            log::error!("proof task failed: {join_err}");
+            Proof::unverified(
+                "proof",
+                format!("'{}'", artifact.content),
+                format!(
+                    "The proof task failed to complete ({join_err}) — refusing to claim this \
+                     output is verified."
+                ),
+            )
+        }
+        Err(_elapsed) => Proof::unverified(
+            "proof",
+            format!("'{}'", artifact.content),
+            format!(
+                "The proof did not finish within {} seconds — refusing to claim this output is \
+                 verified. The program may loop forever or be extremely slow.",
+                timeout.as_secs()
+            ),
+        ),
+    }
+}
 
 /// Only the Settings window may touch secrets or persisted settings. The popup
 /// renders LLM-derived content, so it gets the least privilege that still
@@ -105,7 +158,7 @@ pub async fn generate(
 
     // Parse + PROVE (actually runs; never faked).
     let artifact = provider.parse(&raw, &route.cleaned_input, &tz)?;
-    let proof = provider.prove(&artifact);
+    let proof = prove_with_timeout(provider, &artifact, PROOF_TIMEOUT).await;
 
     Ok(GenerationResult {
         provider_id: provider.id().to_string(),
@@ -274,4 +327,78 @@ pub fn open_settings_impl(app: &AppHandle) -> AppResult<()> {
         .build()
         .map_err(|e| AppError::Other(format!("couldn't open settings: {e}")))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::prove_with_timeout;
+    use crate::error::AppResult;
+    use crate::llm::Message;
+    use crate::model::{Artifact, Proof};
+    use crate::providers::Provider;
+    use std::time::Duration;
+
+    /// Prover that sleeps for `delay` before returning a verified proof —
+    /// stands in for a pathological jq program pinning a CPU.
+    struct TimedProver {
+        delay: Duration,
+    }
+
+    impl Provider for TimedProver {
+        fn id(&self) -> &'static str {
+            "timed"
+        }
+        fn detect(&self, _input: &str) -> f32 {
+            0.0
+        }
+        fn build_messages(&self, _input: &str, _tz: &str) -> Vec<Message> {
+            Vec::new()
+        }
+        fn parse(&self, _raw: &str, _input: &str, _tz: &str) -> AppResult<Artifact> {
+            unreachable!("not exercised by these tests")
+        }
+        fn prove(&self, _artifact: &Artifact) -> Proof {
+            std::thread::sleep(self.delay);
+            Proof::verified("timed", "ran to completion", Vec::new())
+        }
+    }
+
+    /// Leak a prover to get the `&'static dyn Provider` the registry normally
+    /// provides (test-only; a few bytes per test run).
+    fn leaked(delay: Duration) -> &'static dyn Provider {
+        Box::leak(Box::new(TimedProver { delay }))
+    }
+
+    fn artifact() -> Artifact {
+        Artifact::new("timed", "reduce range(0; 1e10) as $x (0; .+1)", "spin")
+    }
+
+    #[test]
+    fn fast_proof_passes_through_untouched() {
+        let proof = tauri::async_runtime::block_on(prove_with_timeout(
+            leaked(Duration::ZERO),
+            &artifact(),
+            Duration::from_secs(5),
+        ));
+        assert!(proof.verified);
+        assert_eq!(proof.kind, "timed");
+    }
+
+    #[test]
+    fn hung_proof_times_out_as_honestly_unverified() {
+        // 2s sleep vs 100ms budget: the call must return promptly (the
+        // lingering thread is the documented residual limitation).
+        let start = std::time::Instant::now();
+        let proof = tauri::async_runtime::block_on(prove_with_timeout(
+            leaked(Duration::from_secs(2)),
+            &artifact(),
+            Duration::from_millis(100),
+        ));
+        assert!(start.elapsed() < Duration::from_secs(2));
+        assert!(!proof.verified);
+        assert_eq!(proof.kind, "proof");
+        // The refusal must carry the artifact content and say WHY.
+        assert!(proof.summary.contains("reduce range(0; 1e10)"));
+        assert!(proof.error.as_deref().unwrap().contains("did not finish"));
+    }
 }

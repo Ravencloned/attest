@@ -37,6 +37,13 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-latest, macos-latest, ubuntu-latest]
+        include:
+          # macOS ships a single universal .dmg (Apple Silicon + Intel), so the
+          # toolchain needs both Apple targets and tauri builds --target
+          # universal-apple-darwin. Documented in the README's Download section.
+          - os: macos-latest
+            rust-targets: aarch64-apple-darwin,x86_64-apple-darwin
+            tauri-args: --target universal-apple-darwin
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -56,6 +63,9 @@ jobs:
           cache: npm
 
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          # Only set for macOS (see matrix include); empty means host-only.
+          targets: ${{ matrix.rust-targets }}
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -71,3 +81,5 @@ jobs:
         with:
           tagName: ${{ github.ref_name }}
           releaseDraft: true
+          # `--target universal-apple-darwin` on macOS (see matrix include).
+          args: ${{ matrix.tauri-args }}

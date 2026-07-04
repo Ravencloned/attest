@@ -55,13 +55,18 @@ const COMMON_TIMEZONES = [
   "Pacific/Auckland",
 ];
 
-/** Empty = auto-detect. Skips validation if the webview lacks the API. */
+/** Empty = auto-detect. Probes the Intl constructor rather than
+ * `Intl.supportedValuesOf`, which omits IANA links/aliases (UTC, US/Eastern,
+ * sometimes Asia/Kolkata on Chromium/WebView2) that the Rust side accepts.
+ * Rust remains the final authority on save. */
 function validateTimezone(tz: string): string | null {
   if (!tz) return null;
-  if (typeof Intl.supportedValuesOf !== "function") return null;
-  return Intl.supportedValuesOf("timeZone").includes(tz)
-    ? null
-    : `"${tz}" is not a known IANA timezone (e.g. Asia/Kolkata).`;
+  try {
+    new Intl.DateTimeFormat(undefined, { timeZone: tz });
+    return null;
+  } catch {
+    return `"${tz}" is not a known IANA timezone (e.g. Asia/Kolkata).`;
+  }
 }
 
 type Toast = { kind: "ok" | "err"; msg: string } | null;

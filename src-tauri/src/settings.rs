@@ -31,18 +31,32 @@ pub fn load(config_dir: &Path) -> Settings {
     }
 }
 
-/// Save atomically: write a tmp file in the SAME directory (rename across
-/// filesystems isn't atomic), then rename over settings.json — a crash
-/// mid-write can never leave a truncated/corrupt settings file behind.
+/// Save atomically: write + fsync a tmp file in the SAME directory (rename
+/// across filesystems isn't atomic), then rename over settings.json — a crash
+/// mid-write can never leave a truncated/corrupt settings file behind. The
+/// fsync ensures the tmp file's CONTENT hits disk before the rename does;
+/// durability of the rename itself is best-effort (we don't fsync the
+/// directory), which is proportionate for a settings file.
 pub fn save(config_dir: &Path, settings: &Settings) -> AppResult<()> {
     std::fs::create_dir_all(config_dir).map_err(|e| AppError::Settings(e.to_string()))?;
     let json =
         serde_json::to_string_pretty(settings).map_err(|e| AppError::Settings(e.to_string()))?;
     let path = settings_path(config_dir);
     let tmp = config_dir.join("settings.json.tmp");
-    std::fs::write(&tmp, json).map_err(|e| AppError::Settings(e.to_string()))?;
-    std::fs::rename(&tmp, &path).map_err(|e| {
+    let written: std::io::Result<()> = (|| {
+        use std::io::Write;
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(json.as_bytes())?;
+        f.sync_all()?;
+        Ok(())
+        // `f` drops (closes) here — Windows won't rename an open file.
+    })();
+    if let Err(e) = written {
         // Don't leave the orphaned tmp file around on failure.
+        let _ = std::fs::remove_file(&tmp);
+        return Err(AppError::Settings(e.to_string()));
+    }
+    std::fs::rename(&tmp, &path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         AppError::Settings(e.to_string())
     })?;

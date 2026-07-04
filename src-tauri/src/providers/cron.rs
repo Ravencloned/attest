@@ -46,7 +46,11 @@ impl Provider for CronProvider {
             .collect();
         let has_word = |k: &str| words.contains(&k);
 
-        let mut score: f32 = 0.2; // Phase-1 baseline: cron is the only provider.
+        // No free baseline: cron shares the registry with regex and jq now,
+        // and an unconditional head start would let bonus words ("every",
+        // "daily") outvote an EXPLICIT regex/jq ask. Real schedule inputs
+        // clear MIN_CONFIDENCE on their own signals.
+        let mut score: f32 = 0.0;
         if strong_phrases.iter().any(|k| s.contains(k)) || strong_words.iter().any(|k| has_word(k))
         {
             score += 0.5;
@@ -57,7 +61,17 @@ impl Provider for CronProvider {
         if s.contains(':') || s.contains("minute") || s.contains("hour") {
             score += 0.1;
         }
-        score.min(1.0)
+        // Strong competing signals, symmetric with the penalties regex and jq
+        // apply for schedule words: an explicit regex/jq/json ask — or an
+        // actual pasted JSON value — must not route here on a stray "every".
+        let competing = ["regex", "regexp", "jq", "json"];
+        if competing.iter().any(|k| has_word(k)) || s.contains("regular expression") {
+            score -= 0.4;
+        }
+        if !super::jq::embedded_json_values(input).is_empty() {
+            score -= 0.4;
+        }
+        score.clamp(0.0, 1.0)
     }
 
     fn build_messages(&self, input: &str, tz: &str) -> Vec<Message> {
@@ -413,8 +427,24 @@ mod audit_tests {
     #[test]
     fn detect_scores_schedule_language_highly() {
         assert!(CronProvider.detect("every friday at 6pm") > 0.5);
-        assert!(CronProvider.detect("daily at midnight") > 0.5);
+        assert!(CronProvider.detect("daily at midnight") >= 0.5);
+        assert!(CronProvider.detect("9:30 every day") >= 0.5);
         assert!(CronProvider.detect("hello world") < 0.25);
+    }
+
+    #[test]
+    fn detect_penalizes_explicit_regex_and_jq_asks() {
+        // "every"/"daily" alone must not outvote an explicit competing ask —
+        // the routing asymmetry that used to send these to cron.
+        assert!(CronProvider.detect("regex to match every line ending in .log") < 0.25);
+        assert!(CronProvider.detect("regular expression for every word in caps") < 0.25);
+        assert!(CronProvider.detect("jq to get the daily field") < 0.25);
+        assert!(CronProvider.detect("filter the daily entries from this json") < 0.25);
+    }
+
+    #[test]
+    fn detect_penalizes_embedded_json_values() {
+        assert!(CronProvider.detect(r#"get every name from [{"name": "Ada"}]"#) < 0.25);
     }
 
     // --- humanize_delta() ---

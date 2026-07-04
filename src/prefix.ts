@@ -19,9 +19,11 @@ export const PROVIDER_EXAMPLES: ReadonlyArray<{
 ];
 
 /** Detect a forced-provider prefix. Colons inside the content (e.g.
- * "9:30 every day") must not be eaten — only a leading keyword counts. */
+ * "9:30 every day") must not be eaten — only a leading keyword counts.
+ * The colon must follow the keyword immediately ("CRON :" is NOT a prefix),
+ * matching the Rust router so the badge never claims a route Rust rejects. */
 export function detectPrefix(input: string): ProviderId | null {
-  const m = input.match(/^\s*(cron|re|regex|jq)\s*:/i);
+  const m = input.match(/^\s*(cron|re|regex|jq):/i);
   if (!m) return null;
   const p = m[1].toLowerCase();
   return p === "re" || p === "regex" ? "regex" : (p as ProviderId);

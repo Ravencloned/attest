@@ -20,10 +20,14 @@ unproven answer as proven.
 
 <!-- TODO: record docs/assets/demo.gif following the script in docs/DEMO.md
      (three scenes: proven cron in VS Code, an honest Unverified moment, an
-     executed jq program). Keep it under 5 MB. -->
+     executed jq program). Keep it under 5 MB. Once recorded, replace the
+     placeholder line below with:
 <p align="center">
   <img src="docs/assets/demo.gif" alt="Attest demo: hotkey, plain English, live proof, insert at cursor" width="700">
 </p>
+-->
+
+*Demo GIF coming soon — see the recording script in [docs/DEMO.md](docs/DEMO.md).*
 
 ---
 
@@ -35,9 +39,10 @@ unproven answer as proven.
 4. A free LLM generates `0 18 * * 1-5`.
 5. **Proof runs immediately:** Attest computes and shows the next 5 fire times in your
    timezone. You *see* it's right.
-6. Hit **Accept** → the expression is typed into the field you were originally in
-   (clipboard-paste fallback if direct typing is blocked, and your existing clipboard is
-   always saved and restored).
+6. Hit **Accept** → the expression is typed into the field you were originally in. If
+   direct typing is blocked, Attest pastes for you instead — saving your existing clipboard
+   and restoring it right after. If even the paste fails, the result is left on your
+   clipboard for a manual paste (replacing its previous contents) and Attest tells you so.
 
 ---
 
@@ -80,7 +85,7 @@ Installers for each release are on the
 [GitHub Releases page](https://github.com/yashnautiyal/attest/releases):
 
 - **Windows:** `.msi` or `.exe` (NSIS)
-- **macOS:** `.dmg`
+- **macOS:** `.dmg` (universal — one binary for Apple Silicon and Intel)
 - **Linux:** `.deb` or `.AppImage` (experimental — see platform support below)
 
 Binaries are currently **unsigned**, so Windows SmartScreen and macOS Gatekeeper will warn
@@ -175,8 +180,10 @@ macOS gates synthetic keystrokes and foreground control. On first use you'll nee
   (required to type into other apps).
 
 If insertion is ever blocked, Attest automatically falls back to copying the result to your
-clipboard (and tells you), so you can paste it yourself with ⌘V — and your previous clipboard
-contents are restored.
+clipboard so you can paste it yourself with ⌘V. In that fallback your previous clipboard
+contents are **replaced** — the result has to live somewhere you can reach — and the notice
+says exactly that. (Only when Attest pastes *for* you is your previous clipboard saved and
+restored.)
 
 ---
 
@@ -257,7 +264,11 @@ What's next (git provider, macOS focus capture, Wayland, auto-updates) lives in
 - **Insertion lands in the originally-focused field** (captured before the popup opens),
   and inserted text is sanitized to a single line — a multi-line artifact can never inject
   an Enter keypress into your terminal.
-- **The clipboard is saved and restored** on every clipboard use.
+- **Honest clipboard handling.** When Attest pastes *for* you, your previous clipboard is
+  saved and restored afterwards (content it can't faithfully re-create is never destroyed,
+  and it tells you if it couldn't restore). When it must fall back to leaving the result on
+  the clipboard for a manual paste, the previous contents are replaced — and the notice
+  says so.
 - **Keys live only in the OS keychain** — never hardcoded, on disk, or logged.
 - **Real error handling** for LLM-down, bad/missing key, malformed output, blocked insertion,
   and proof failure. Nothing fails silently.

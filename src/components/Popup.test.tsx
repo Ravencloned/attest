@@ -147,6 +147,58 @@ describe("Popup", () => {
     expect(box.value).toBe("regex for emails on my domain");
   });
 
+  it("invalidates a shown result when the input is edited, so Enter regenerates instead of accepting stale output", async () => {
+    const generated: string[] = [];
+    let inserts = 0;
+    setupIPC({
+      key_status: () => KEY_OK,
+      generate: (args) => {
+        generated.push((args as { input: string }).input);
+        return RESULT;
+      },
+      accept_and_insert: () => {
+        inserts++;
+        return { method: "typed", restoredClipboard: false, message: "ok" };
+      },
+    });
+    render(<Popup />);
+
+    const box = typeAndSubmit("every weekday at 6pm");
+    expect(await screen.findByText("0 18 * * 1-5")).toBeInTheDocument();
+
+    // Editing the input must drop the stale result immediately…
+    fireEvent.change(box, { target: { value: "every weekday at 7pm" } });
+    expect(screen.queryByText("0 18 * * 1-5")).toBeNull();
+
+    // …and Enter must start a fresh generation, never accept the old artifact.
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(await screen.findByText("0 18 * * 1-5")).toBeInTheDocument();
+    expect(inserts).toBe(0);
+    expect(generated).toEqual(["every weekday at 6pm", "every weekday at 7pm"]);
+  });
+
+  it("seeds generation ids from the wall clock so a webview reload never reuses old ids", async () => {
+    const before = Date.now();
+    const ids: number[] = [];
+    setupIPC({
+      key_status: () => KEY_OK,
+      generate: (args) => {
+        ids.push((args as { genId: number }).genId);
+        return RESULT;
+      },
+    });
+    render(<Popup />);
+
+    typeAndSubmit("every weekday at 6pm");
+    await screen.findByText("0 18 * * 1-5");
+
+    // The backend GenTracker is monotonic for the app's lifetime; a reloaded
+    // webview must issue ids above anything a previous session could have sent.
+    expect(ids).toHaveLength(1);
+    expect(ids[0]).toBeGreaterThan(before);
+    expect(Number.isSafeInteger(ids[0])).toBe(true);
+  });
+
   it("prompts for a key when none is configured, with a keychain-specific message", async () => {
     setupIPC({
       key_status: (): KeyStatus => ({

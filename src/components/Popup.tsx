@@ -35,7 +35,13 @@ export default function Popup() {
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const rootRef = useAutosize();
   // Guards against a stale generation resolving after the user reset the popup.
-  const genSeq = useRef(0);
+  // Seeded from wall-clock because the Rust GenTracker is monotonic for the
+  // app process's lifetime: a webview reload (crash recovery, dev) must not
+  // restart the counter below ids the backend has already seen, or every
+  // generate would be rejected as stale until the counter caught up. Within a
+  // session ids stay strictly increasing via ++genSeq.current, and Date.now()
+  // is far inside the u64/Number-safe range.
+  const genSeq = useRef(Date.now());
   // Pending post-accept reset — must never fire into a fresh popup session.
   const resetTimer = useRef<number | null>(null);
 
@@ -231,7 +237,12 @@ export default function Popup() {
           value={input}
           aria-label="Describe the artifact to generate"
           placeholder="Describe it in plain English…  e.g. every weekday at 6pm IST"
-          onChange={(e) => setInput(e.target.value)}
+          onChange={(e) => {
+            setInput(e.target.value);
+            // Editing invalidates a shown result — Enter must generate from
+            // the new text, never accept the now-stale artifact.
+            setStatus((s) => (s.kind === "result" ? { kind: "idle" } : s));
+          }}
           onKeyDown={onInputKeyDown}
           rows={1}
           spellCheck={false}

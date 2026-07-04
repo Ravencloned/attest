@@ -128,7 +128,10 @@ Rules:\n\
 - Target dialect: the common PCRE-style subset that works identically in \
 JavaScript and Python. No possessive quantifiers, no recursion, no conditionals.\n\
 - `pattern` is the bare regex: no surrounding slashes, no inline flag groups.\n\
-- `flags` is a subset of the letters i, m, s — or an empty string.\n\
+- `flags` is a subset of the letters i, m, s — or an empty string. Non-empty \
+flags are folded into the delivered pattern as an inline `(?flags)` group \
+(Python/PCRE style; JavaScript's RegExp rejects inline groups), so prefer an \
+empty `flags` whenever the pattern itself can express the intent.\n\
 - Provide 3 to 6 `tests`. They MUST include at least one \"shouldMatch\": true \
 case AND at least one \"shouldMatch\": false case.\n\
 - If the user gave concrete example strings, include each of them VERBATIM as \
@@ -155,6 +158,14 @@ Respond with ONLY a JSON object of this exact shape:\n\
                 AppError::MalformedOutput("model output had no `pattern` field".into())
             })?;
         let flags = v["flags"].as_str().unwrap_or("").trim().to_string();
+        // Validate flags HERE, not at proof time: they are folded into the
+        // artifact content below, and a stray letter must never silently
+        // change the delivered pattern's meaning.
+        if let Some(bad) = flags.chars().find(|c| !"ims".contains(*c)) {
+            return Err(AppError::MalformedOutput(format!(
+                "unsupported regex flag '{bad}' (only i, m and s are supported)"
+            )));
+        }
         let explanation = v["explanation"].as_str().unwrap_or("").trim().to_string();
         // Anything that isn't an array is stored as [] — prove() then reports
         // "no test cases" honestly instead of guessing at malformed shapes.
@@ -164,7 +175,17 @@ Respond with ONLY a JSON object of this exact shape:\n\
             json!([])
         };
 
-        Ok(Artifact::new("regex", pattern, explanation)
+        // Fold flags into the content itself: what gets inserted/copied is
+        // artifact.content, so the proof must attest THAT string, byte for
+        // byte — not a bare pattern the flags would be re-applied to later.
+        // `flags` stays in extra for display only.
+        let content = if flags.is_empty() {
+            pattern.to_string()
+        } else {
+            format!("(?{flags}){pattern}")
+        };
+
+        Ok(Artifact::new("regex", content, explanation)
             .with_extra(json!({ "flags": flags, "tests": tests })))
     }
 
@@ -178,25 +199,14 @@ Respond with ONLY a JSON object of this exact shape:\n\
     }
 }
 
-/// The real proof: compile the pattern and run every test case through
-/// fancy-regex, comparing each outcome against the stated expectation.
+/// The real proof: compile `pattern` — which IS `artifact.content`, the exact
+/// string that will be inserted/copied — and run every test case through
+/// fancy-regex, comparing each outcome against the stated expectation. Flags
+/// were already folded into the content at parse time; re-wrapping here would
+/// attest a different regex than the one delivered. `flags` is display-only:
+/// when non-empty it adds a JavaScript-portability note to the proof.
 fn prove_regex(pattern: &str, flags: &str, tests: &[TestCase]) -> Proof {
-    // Flags become an inline `(?ims)` group — validate first so a stray
-    // letter can't silently change the pattern's meaning.
-    if let Some(bad) = flags.chars().find(|c| !"ims".contains(*c)) {
-        return Proof::unverified(
-            KIND,
-            format!("'{pattern}'"),
-            format!("Unsupported regex flag '{bad}' (only i, m and s are supported)."),
-        );
-    }
-    let full = if flags.is_empty() {
-        pattern.to_string()
-    } else {
-        format!("(?{flags}){pattern}")
-    };
-
-    let re = match fancy_regex::Regex::new(&full) {
+    let re = match fancy_regex::Regex::new(pattern) {
         Ok(r) => r,
         Err(e) => {
             return Proof::unverified(
@@ -262,6 +272,15 @@ fn prove_regex(pattern: &str, flags: &str, tests: &[TestCase]) -> Proof {
         });
     }
 
+    if !flags.is_empty() {
+        lines.push(ProofLine::info(
+            format!("flags folded in as (?{flags}) — Python/PCRE style"),
+            format!(
+                "JavaScript RegExp rejects inline flag groups: drop the leading \
+                 (?{flags}) and use /pattern/{flags} instead"
+            ),
+        ));
+    }
     lines.push(ProofLine::info(
         "proven with fancy-regex; PCRE-style syntax",
         "verify catastrophic-backtracking risk for hostile input yourself",
@@ -372,18 +391,35 @@ mod tests {
     }
 
     #[test]
-    fn case_insensitive_flag_is_applied() {
+    fn inline_flag_group_in_content_is_applied() {
         let tests = [tc("HELLO world", true), tc("goodbye", false)];
-        assert!(prove_regex("hello", "i", &tests).verified);
-        // Without the flag the same first case fails.
-        assert!(!prove_regex("hello", "", &tests).verified);
+        // Flags live inside the content itself; the `flags` argument is
+        // display-only and must not change what is compiled.
+        assert!(prove_regex("(?i)hello", "i", &tests).verified);
+        assert!(!prove_regex("hello", "i", &tests).verified);
     }
 
     #[test]
-    fn unknown_flag_is_unverified() {
-        let p = prove_regex("hello", "gx", &[tc("hello", true)]);
-        assert!(!p.verified);
-        assert!(p.error.unwrap().contains("flag"));
+    fn flagged_proof_carries_javascript_note() {
+        let tests = [tc("HELLO", true), tc("nope", false)];
+        let p = prove_regex("(?i)hello", "i", &tests);
+        assert!(p.verified);
+        let note = p
+            .lines
+            .iter()
+            .find(|l| l.ok.is_none() && l.label.contains("(?i)"))
+            .expect("flagged proof must carry the inline-flags note");
+        assert!(note.detail.as_deref().unwrap().contains("/pattern/i"));
+        // Unflagged proofs carry no such note.
+        let p = prove_regex("hello", "", &[tc("hello", true), tc("nope", false)]);
+        assert!(!p.lines.iter().any(|l| l.label.contains("folded")));
+    }
+
+    #[test]
+    fn parse_rejects_unknown_flags() {
+        let raw = r#"{"pattern": "hello", "flags": "gx", "tests": [{"text": "hello", "shouldMatch": true}]}"#;
+        let err = RegexProvider.parse(raw, "", "UTC").unwrap_err();
+        assert!(err.to_string().contains("flag"), "{err}");
     }
 
     #[test]
@@ -405,16 +441,37 @@ mod tests {
 
     #[test]
     fn prove_reads_flags_and_tests_from_extra() {
-        let artifact = Artifact::new("regex", "hello", "greeting").with_extra(serde_json::json!({
-            "flags": "i",
-            "tests": [
-                {"text": "HELLO", "shouldMatch": true},
-                {"text": "nope", "shouldMatch": false},
-            ],
-        }));
+        // Content carries the folded flags; extra["flags"] is display-only.
+        let artifact =
+            Artifact::new("regex", "(?i)hello", "greeting").with_extra(serde_json::json!({
+                "flags": "i",
+                "tests": [
+                    {"text": "HELLO", "shouldMatch": true},
+                    {"text": "nope", "shouldMatch": false},
+                ],
+            }));
         let p = RegexProvider.prove(&artifact);
         assert!(p.verified);
         assert!(p.summary.contains("2/2"));
+    }
+
+    #[test]
+    fn proven_regex_is_byte_identical_to_inserted_content() {
+        // Regression: the proof must attest EXACTLY the string the user gets.
+        // parse() folds flags into content, and prove() compiles content
+        // as-is — so the standalone-compiled content must reproduce the
+        // proven behavior (here: only matching thanks to the folded (?i)).
+        let raw = r#"{"pattern": "hello", "flags": "i", "explanation": "greeting",
+            "tests": [{"text": "HELLO", "shouldMatch": true}, {"text": "goodbye", "shouldMatch": false}]}"#;
+        let a = RegexProvider.parse(raw, "greeting", "UTC").unwrap();
+        assert_eq!(a.content, "(?i)hello");
+        assert_eq!(a.extra["flags"], "i");
+        let p = RegexProvider.prove(&a);
+        assert!(p.verified, "proof error: {:?}", p.error);
+        // The delivered string, compiled on its own, behaves as attested.
+        let delivered = fancy_regex::Regex::new(&a.content).unwrap();
+        assert!(delivered.find("HELLO").unwrap().is_some());
+        assert!(delivered.find("goodbye").unwrap().is_none());
     }
 
     #[test]
@@ -432,7 +489,8 @@ mod tests {
             "tests": [{"text": "abc", "shouldMatch": true}, {"text": "123", "shouldMatch": false}]}"#;
         let a = RegexProvider.parse(raw, "letters", "UTC").unwrap();
         assert_eq!(a.provider_id, "regex");
-        assert_eq!(a.content, "[a-z]+");
+        // Flags are folded into the deliverable content at parse time.
+        assert_eq!(a.content, "(?i)[a-z]+");
         assert_eq!(a.explanation, "lowercase letters");
         assert_eq!(a.extra["flags"], "i");
         assert_eq!(a.extra["tests"].as_array().unwrap().len(), 2);

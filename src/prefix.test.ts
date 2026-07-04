@@ -12,9 +12,15 @@ describe("detectPrefix", () => {
     expect(detectPrefix("re: only digits")).toBe("regex");
   });
 
-  it("is case-insensitive and tolerates surrounding whitespace", () => {
-    expect(detectPrefix("  CRON : nightly at 2am")).toBe("cron");
+  it("is case-insensitive and tolerates leading whitespace", () => {
+    expect(detectPrefix("  CRON: nightly at 2am")).toBe("cron");
     expect(detectPrefix("Jq: .users[].name")).toBe("jq");
+  });
+
+  it("rejects whitespace between the keyword and the colon (Rust router parity)", () => {
+    expect(detectPrefix("CRON : nightly at 2am")).toBeNull();
+    expect(detectPrefix("cron\t: nightly")).toBeNull();
+    expect(detectPrefix("  regex : digits only")).toBeNull();
   });
 
   it("does not eat colons inside the content", () => {

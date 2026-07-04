@@ -12,10 +12,16 @@ use jaq_core::load::{Arena, File, Loader};
 use jaq_core::{compile, data, load, Ctx, Vars};
 use jaq_json::Val;
 use serde_json::{json, Value};
+use std::time::{Duration, Instant};
 
 pub struct JqProvider;
 
 const KIND: &str = "jq-run";
+
+/// Wall-clock budget for executing the program during proof. A program that
+/// keeps emitting past this is reported honestly as unproven — never left to
+/// wedge the UI or attested partially.
+const PROVE_TIME_BUDGET: Duration = Duration::from_secs(3);
 
 /// Proof caps: a sample bigger than this (serialized) or a program emitting
 /// more values than this is refused honestly rather than proven partially.
@@ -142,6 +148,29 @@ Respond with ONLY a JSON object of this exact shape:\n\
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| AppError::MalformedOutput("model output had no `jq` field".into()))?;
+        // The core rejects control characters at Accept, so a multi-line
+        // program could be proven yet never inserted. Normalize HERE, before
+        // proving, so the proven string is the inserted string.
+        let program = if program.chars().any(char::is_control) {
+            if program.contains('#') {
+                // A jq `#` comment runs to end-of-line; collapsing the
+                // newline would swallow the rest of the program into it.
+                return Err(AppError::MalformedOutput(
+                    "multi-line jq program contains a `#` comment, which cannot be \
+                     safely collapsed to one line"
+                        .into(),
+                ));
+            }
+            let collapsed = program.split_whitespace().collect::<Vec<_>>().join(" ");
+            if collapsed.chars().any(char::is_control) {
+                return Err(AppError::MalformedOutput(
+                    "jq program contains non-whitespace control characters".into(),
+                ));
+            }
+            collapsed
+        } else {
+            program.to_string()
+        };
         let explanation = v["explanation"].as_str().unwrap_or("").trim().to_string();
         // `sampleInput: null` is a legitimate sample; only a truly absent key
         // means "nothing to run against", so presence is recorded separately.
@@ -185,6 +214,24 @@ fn prove_jq(
     sample: Option<&Value>,
     expected: &Value,
     sample_from_user: bool,
+) -> Proof {
+    prove_jq_with_budget(
+        program,
+        sample,
+        expected,
+        sample_from_user,
+        PROVE_TIME_BUDGET,
+    )
+}
+
+/// [`prove_jq`] with an explicit time budget, so tests can exercise the
+/// deadline branch without waiting the full budget out.
+fn prove_jq_with_budget(
+    program: &str,
+    sample: Option<&Value>,
+    expected: &Value,
+    sample_from_user: bool,
+    budget: Duration,
 ) -> Proof {
     let short = || format!("'{}'", truncate(program, 60));
 
@@ -273,7 +320,22 @@ fn prove_jq(
     // only fail its own proof.
     let ctx = Ctx::<Data>::new(&filter.lut, Vars::new([]));
     let mut got: Vec<Value> = Vec::new();
+    // Wall-clock deadline: a program that yields values forever (or slowly)
+    // must fail its own proof honestly rather than run unbounded. (A filter
+    // step that never yields at all is caught by the command-level timeout.)
+    let deadline = Instant::now() + budget;
     for r in filter.id.run((ctx, input)) {
+        if Instant::now() >= deadline {
+            return Proof::unverified(
+                KIND,
+                short(),
+                format!(
+                    "Program exceeded the {}s proof time budget on the sample — \
+                     refusing to attest a run that did not finish.",
+                    budget.as_secs()
+                ),
+            );
+        }
         match r {
             Ok(v) => {
                 if got.len() >= MAX_OUTPUTS {
@@ -415,14 +477,24 @@ fn leading_path_token(input: &str) -> bool {
 /// counterpart of `llm::find_balanced_object`, which is private and
 /// object-only). Returns every parseable candidate so callers can ask "did
 /// the user paste this exact JSON?" without guessing which span they meant.
-/// Bounded so `detect()` stays cheap on adversarial input.
-fn embedded_json_values(s: &str) -> Vec<Value> {
+/// Bounded three ways so `detect()` stays O(input + budget) even on
+/// adversarial pastes (e.g. hundreds of thousands of unbalanced braces, where
+/// naive rescanning would be O(n²)): a cap on values found, a cap on candidate
+/// spans attempted, and a total byte-step budget across all candidate scans.
+/// Exhausting any bound returns what was found so far — callers only lose
+/// recall, never correctness.
+pub(crate) fn embedded_json_values(s: &str) -> Vec<Value> {
     const MAX_CANDIDATES: usize = 8;
+    const MAX_ATTEMPTS: usize = 64;
+    const SCAN_BUDGET: usize = 1_000_000;
     let bytes = s.as_bytes();
     let mut found = Vec::new();
     let mut start_at = 0;
+    let mut attempts = 0usize;
+    let mut budget = SCAN_BUDGET;
     while let Some(rel) = s[start_at..].find(['{', '[']) {
         let start = start_at + rel;
+        attempts += 1;
         let open = bytes[start];
         let close = if open == b'{' { b'}' } else { b']' };
         let mut next = start + 1;
@@ -430,6 +502,10 @@ fn embedded_json_values(s: &str) -> Vec<Value> {
         let mut in_string = false;
         let mut escaped = false;
         for (i, &b) in bytes.iter().enumerate().skip(start) {
+            if budget == 0 {
+                return found;
+            }
+            budget -= 1;
             if in_string {
                 if escaped {
                     escaped = false;
@@ -458,7 +534,7 @@ fn embedded_json_values(s: &str) -> Vec<Value> {
                 _ => {}
             }
         }
-        if found.len() >= MAX_CANDIDATES {
+        if found.len() >= MAX_CANDIDATES || attempts >= MAX_ATTEMPTS {
             break;
         }
         start_at = next;
@@ -694,6 +770,21 @@ mod tests {
     }
 
     #[test]
+    fn exhausted_time_budget_is_unverified() {
+        // A zero budget trips the deadline on the very first output — same
+        // branch a genuinely slow program hits after the real 3s budget.
+        let p = prove_jq_with_budget(
+            ".[]",
+            Some(&json!([1, 2])),
+            &json!([1, 2]),
+            true,
+            Duration::ZERO,
+        );
+        assert!(!p.verified);
+        assert!(p.error.unwrap().contains("time budget"));
+    }
+
+    #[test]
     fn integer_and_float_expectations_are_equal() {
         // jq semantics: 1 == 1.0; the model often writes one, jaq the other.
         let p = prove(".a", json!({"a": 1}), json!([1.0]));
@@ -781,6 +872,32 @@ mod tests {
     }
 
     #[test]
+    fn parse_collapses_multiline_program_before_proving() {
+        // Core rejects control characters at Accept — the proven program must
+        // already be the single-line string that will actually be inserted.
+        let raw = r#"{"jq": ".a\n  | .b", "explanation": "",
+            "sampleInput": {"a": {"b": 1}}, "expectedOutput": [1]}"#;
+        let a = JqProvider.parse(raw, "", "UTC").unwrap();
+        assert_eq!(a.content, ".a | .b");
+        assert!(JqProvider.prove(&a).verified);
+    }
+
+    #[test]
+    fn parse_rejects_multiline_program_with_comment() {
+        // A `#` comment runs to end-of-line; collapsing the newline would
+        // swallow `| .b` into the comment.
+        let raw = r#"{"jq": ".a # pick a\n| .b", "sampleInput": {}, "expectedOutput": []}"#;
+        let err = JqProvider.parse(raw, "", "UTC").unwrap_err();
+        assert!(err.to_string().contains('#'), "{err}");
+    }
+
+    #[test]
+    fn parse_rejects_non_whitespace_control_characters() {
+        let raw = "{\"jq\": \".a\\u0007\\n| .b\", \"sampleInput\": {}, \"expectedOutput\": []}";
+        assert!(JqProvider.parse(raw, "", "UTC").is_err());
+    }
+
+    #[test]
     fn parse_rejects_missing_or_empty_program() {
         assert!(JqProvider
             .parse(r#"{"explanation": "no program"}"#, "", "UTC")
@@ -809,6 +926,18 @@ mod tests {
         assert!(embedded_json_values("{not json} and {unbalanced").is_empty());
         let vals = embedded_json_values(r#"{not json} then {"a": 1}"#);
         assert!(vals.iter().any(|v| *v == json!({"a": 1})));
+    }
+
+    #[test]
+    fn embedded_json_scan_is_budgeted_on_adversarial_input() {
+        // 300k unbalanced opens would cost ~45 billion byte-steps with naive
+        // rescanning; the scan budget makes this return almost instantly.
+        let hostile = "[".repeat(300_000);
+        assert!(embedded_json_values(&hostile).is_empty());
+        // Exhausting the budget mid-scan keeps values already found.
+        let mut input = String::from(r#"{"a": 1} "#);
+        input.push_str(&"{".repeat(300_000));
+        assert_eq!(embedded_json_values(&input), vec![json!({"a": 1})]);
     }
 
     #[test]

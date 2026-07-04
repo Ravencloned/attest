@@ -193,6 +193,43 @@ mod routing_tests {
         }
     }
 
+    /// Hand-simulated routing matrix: realistic unprefixed inputs must land
+    /// on the right provider now that cron has no free baseline and all three
+    /// providers penalize each other's explicit signals symmetrically.
+    #[test]
+    fn routing_matrix_sends_each_intent_to_its_provider() {
+        let cases = [
+            ("regex for emails", "regex"),
+            ("validate an email address", "regex"),
+            ("pattern to match phone numbers", "regex"),
+            // The old asymmetry: "every" used to drag this to cron.
+            ("regex to match every line ending in .log", "regex"),
+            ("every weekday at 6pm", "cron"),
+            ("daily at midnight", "cron"),
+            ("9:30 every day", "cron"),
+            ("cron for every 15 minutes", "cron"),
+            ("jq to get the user ids", "jq"),
+            ("extract the name field from this json", "jq"),
+            (
+                r#"get all names from this json [{"name": "Ada"}, {"name": "Bo"}]"#,
+                "jq",
+            ),
+            (".items[0].name from this json", "jq"),
+        ];
+        for (input, want) in cases {
+            let r = route(registry(), input, None)
+                .unwrap_or_else(|e| panic!("{input:?} failed to route: {e:?}"));
+            assert_eq!(r.provider.id(), want, "input: {input:?}");
+        }
+    }
+
+    #[test]
+    fn prefixed_jq_ask_routes_to_jq() {
+        let r = route(registry(), "jq: pull the emails out", None).unwrap();
+        assert_eq!(r.provider.id(), "jq");
+        assert_eq!(r.cleaned_input, "pull the emails out");
+    }
+
     #[test]
     fn below_min_confidence_refuses_to_guess() {
         match route(registry(), "hello world", None) {

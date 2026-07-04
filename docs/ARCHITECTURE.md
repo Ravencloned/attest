@@ -143,8 +143,10 @@ The end-to-end path for Accept, in order (`platform/mod.rs`):
 5. **Paste fallback** — if typing fails, the user's clipboard is snapshotted
    (text, image, or file-list; unreadable formats are never destroyed), the
    text is pasted with the OS shortcut, and the original clipboard is restored
-   afterwards — guarded by the OS clipboard sequence number so a concurrent
-   copy by the user is never stomped.
+   after a short delay. On **Windows** the restore is guarded by the OS
+   clipboard sequence number, so a concurrent copy by the user is never
+   stomped. **macOS/Linux** expose no such counter, so there the restore is
+   best-effort and may overwrite a copy the user made during that delay.
 6. **Last resort** — the text is left on the clipboard and the outcome message
    says exactly that. Every outcome (`typed` / `pasted` / `clipboard`) is
    reported truthfully in `InsertOutcome`, including whether the clipboard was
