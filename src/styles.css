@@ -302,6 +302,10 @@ kbd {
   color: var(--text);
   user-select: text;
   word-break: break-word;
+  /* Bidi defense: a payload with RTL override/embedding characters must not
+     reorder how the artifact reads relative to its actual bytes. */
+  unicode-bidi: isolate;
+  direction: ltr;
 }
 .artifact__explain {
   font-size: 12.5px;
@@ -379,6 +383,21 @@ kbd {
 }
 .proof__detail {
   color: var(--text-dim);
+}
+/* Bidi defense: proof text is evidence — it must read exactly as its bytes. */
+.proof__label,
+.proof__detail {
+  unicode-bidi: isolate;
+  direction: ltr;
+}
+/* Caveat line (ok:null + level:"warn") — distinct from the neutral "•" note.
+   Single dark palette today; --warn keeps it themed if a light scheme lands. */
+.proof__line--warn .proof__marker,
+.proof__line--warn .proof__label {
+  color: var(--warn);
+}
+.proof__line--warn .proof__detail {
+  color: color-mix(in srgb, var(--warn) 70%, var(--text-dim));
 }
 
 /* ---------- Settings window ---------- */

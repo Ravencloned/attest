@@ -15,7 +15,12 @@ import {
   RETRIABLE_CODES,
   KEY_ERROR_CODES,
 } from "../types";
-import { detectPrefix, PROVIDER_HINTS, PROVIDER_EXAMPLES } from "../prefix";
+import {
+  FALLBACK_SURFACE,
+  loadProviderSurface,
+  type ProviderSurface,
+} from "../prefix";
+import { containsControlChars } from "../textSafety";
 import ProofPanel from "./ProofPanel";
 import { useAutosize } from "../useAutosize";
 
@@ -32,6 +37,10 @@ export default function Popup() {
   const [input, setInput] = useState("");
   const [status, setStatus] = useState<Status>({ kind: "idle" });
   const [stream, setStream] = useState("");
+  // Registry-driven hints/examples/prefix matcher. Starts on the static
+  // fallback so chips render immediately; swaps to the registry truth when
+  // `providers_meta` resolves (and stays on the fallback if it never does).
+  const [surface, setSurface] = useState<ProviderSurface>(FALLBACK_SURFACE);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const rootRef = useAutosize();
   // Guards against a stale generation resolving after the user reset the popup.
@@ -83,6 +92,18 @@ export default function Popup() {
     } catch {
       /* keychain unavailable — surfaced later on generate */
     }
+  }, []);
+
+  // Fetch provider metadata once on mount (loadProviderSurface caches
+  // success for the webview's lifetime and never rejects).
+  useEffect(() => {
+    let alive = true;
+    void loadProviderSurface().then((s) => {
+      if (alive) setSurface(s);
+    });
+    return () => {
+      alive = false;
+    };
   }, []);
 
   useEffect(() => {
@@ -209,7 +230,7 @@ export default function Popup() {
     void runGenerate();
   };
 
-  const detectedPrefix = detectPrefix(input);
+  const detectedPrefix = surface.detectPrefix(input);
 
   return (
     <div className="popup" data-status={status.kind} ref={rootRef}>
@@ -217,7 +238,7 @@ export default function Popup() {
         <span className="brand">Attest</span>
         {detectedPrefix && (
           <span className="chip chip--provider">
-            {PROVIDER_HINTS[detectedPrefix]}
+            {surface.hints[detectedPrefix] ?? detectedPrefix}
           </span>
         )}
         <span className="spacer" />
@@ -261,6 +282,7 @@ export default function Popup() {
         <Body
           status={status}
           stream={stream}
+          surface={surface}
           onAccept={accept}
           onRetry={runGenerate}
           onOpenSettings={() => void openSettingsWindow()}
@@ -281,6 +303,7 @@ export default function Popup() {
 function Body({
   status,
   stream,
+  surface,
   onAccept,
   onRetry,
   onOpenSettings,
@@ -290,6 +313,7 @@ function Body({
 }: {
   status: Status;
   stream: string;
+  surface: ProviderSurface;
   onAccept: () => void;
   onRetry: () => void;
   onOpenSettings: () => void;
@@ -298,7 +322,7 @@ function Body({
   onApplyPrefix: (prefix: string) => void;
 }) {
   const streamRef = useRef<HTMLPreElement>(null);
-  const [copied, setCopied] = useState(false);
+  const [copyNote, setCopyNote] = useState<"copied" | "blocked" | null>(null);
   const copiedTimer = useRef<number | null>(null);
 
   // Accept on (Ctrl/Cmd+)Enter when a result is showing. The textarea handles
@@ -329,7 +353,7 @@ function Body({
   }, [stream]);
 
   useEffect(() => {
-    setCopied(false);
+    setCopyNote(null);
     return () => {
       if (copiedTimer.current !== null) {
         window.clearTimeout(copiedTimer.current);
@@ -337,14 +361,25 @@ function Body({
     };
   }, [status]);
 
+  const flashCopyNote = (note: "copied" | "blocked") => {
+    setCopyNote(note);
+    if (copiedTimer.current !== null) {
+      window.clearTimeout(copiedTimer.current);
+    }
+    copiedTimer.current = window.setTimeout(() => setCopyNote(null), 1500);
+  };
+
   const copy = async (text: string) => {
+    // Defense-in-depth: the Rust core already guarantees artifact content is
+    // control-char-free, but never put text on the clipboard that could act
+    // differently from how it renders.
+    if (containsControlChars(text)) {
+      flashCopyNote("blocked");
+      return;
+    }
     try {
       await navigator.clipboard.writeText(text);
-      setCopied(true);
-      if (copiedTimer.current !== null) {
-        window.clearTimeout(copiedTimer.current);
-      }
-      copiedTimer.current = window.setTimeout(() => setCopied(false), 1500);
+      flashCopyNote("copied");
     } catch {
       /* clipboard denied — the Accept path still works */
     }
@@ -356,7 +391,7 @@ function Body({
         <div className="panel panel--hints">
           <div className="panel__title">Try one of these</div>
           <div className="chips">
-            {PROVIDER_EXAMPLES.map((ex) => (
+            {surface.examples.map((ex) => (
               <button
                 key={ex.id}
                 className="chip chip--action"
@@ -426,8 +461,17 @@ function Body({
               className="ghost"
               onClick={() => void copy(artifact.content)}
               disabled={artifact.content.length === 0}
+              title={
+                copyNote === "blocked"
+                  ? "Refused: the text contains hidden control characters."
+                  : undefined
+              }
             >
-              {copied ? "Copied" : "Copy"}
+              {copyNote === "copied"
+                ? "Copied"
+                : copyNote === "blocked"
+                  ? "Blocked: unsafe text"
+                  : "Copy"}
             </button>
             <button className="ghost" onClick={onDismiss}>
               Cancel
@@ -463,7 +507,7 @@ function Body({
           <p>{status.message}</p>
           {status.code === "ambiguous" && (
             <div className="chips">
-              {PROVIDER_EXAMPLES.map((ex) => (
+              {surface.examples.map((ex) => (
                 <button
                   key={ex.id}
                   className="chip chip--action"

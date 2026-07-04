@@ -1,6 +1,6 @@
 {
   "name": "attest",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Attest — turn plain English into the exact dev artifact you need, and prove it's correct before inserting it at your cursor.",
   "type": "module",
   "license": "MIT",

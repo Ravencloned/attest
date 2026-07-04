@@ -6,6 +6,7 @@ import type {
   InsertOutcome,
   AppError,
   KeyStatus,
+  ProviderMeta,
 } from "./types";
 
 /** Normalize whatever Rust throws into an AppError with a message we can show. */
@@ -53,6 +54,10 @@ export async function saveSettings(settings: Settings): Promise<void> {
 
 export async function keyStatus(): Promise<KeyStatus> {
   return invoke<KeyStatus>("key_status");
+}
+
+export async function providersMeta(): Promise<ProviderMeta[]> {
+  return invoke<ProviderMeta[]>("providers_meta");
 }
 
 export async function saveApiKey(key: string): Promise<void> {

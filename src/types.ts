@@ -3,7 +3,17 @@
 
 // "git" is a planned provider, not yet registered — keep it out of the union
 // so the UI can't advertise something the Rust core won't route.
-export type ProviderId = "cron" | "regex" | "jq";
+export type ProviderId = "cron" | "regex" | "jq" | "sql" | "datefmt";
+
+/** Registry-derived provider metadata from the `providers_meta` command —
+ * drives the badge hints, example chips and prefix matcher so adding a
+ * provider in Rust never requires a hardcoded frontend mirror. */
+export interface ProviderMeta {
+  id: string;
+  aliases: string[];
+  hint: string;
+  example: string;
+}
 
 /** A generated artifact — the thing we may insert at the cursor. */
 export interface Artifact {
@@ -16,11 +26,13 @@ export interface Artifact {
   extra: Record<string, unknown>;
 }
 
-/** One line in the proof panel. `ok` drives the ✅ / ❌ / • marker. */
+/** One line in the proof panel. `ok` drives the ✅ / ❌ / • marker; an
+ * `ok: null` line with `level: "warn"` is a caveat and renders as ⚠. */
 export interface ProofLine {
   ok: boolean | null;
   label: string;
   detail?: string | null;
+  level?: "warn" | null;
 }
 
 /**

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import Popup from "./Popup";
@@ -127,9 +127,63 @@ describe("Popup", () => {
     await screen.findByRole("alert");
     expect(screen.getByRole("button", { name: "regex:" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "jq:" })).toBeInTheDocument();
+    // The chips derive from provider metadata, so the new providers appear
+    // without any hardcoded frontend list.
+    expect(screen.getByRole("button", { name: "sql:" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "datefmt:" })
+    ).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "cron:" }));
     expect(box.value).toBe("cron: do something every day");
+  });
+
+  it("shows the metadata hint badge for sql and datefmt prefixes", async () => {
+    setupIPC({ key_status: () => KEY_OK });
+    render(<Popup />);
+
+    const box = screen.getByLabelText("Describe the artifact to generate");
+    fireEvent.change(box, { target: { value: "sql: top 3 customers" } });
+    // findBy: lets the mount-time surface/key-status promises settle in act.
+    expect(await screen.findByText("SQL query")).toBeInTheDocument();
+
+    // Alias prefixes resolve to the canonical provider's hint.
+    fireEvent.change(box, { target: { value: "date: iso 8601 please" } });
+    expect(screen.getByText("date format string")).toBeInTheDocument();
+
+    fireEvent.change(box, { target: { value: "9:30 every day" } });
+    expect(screen.queryByText("SQL query")).toBeNull();
+    expect(screen.queryByText("date format string")).toBeNull();
+  });
+
+  it("refuses to copy artifact text containing control characters", async () => {
+    const writeText = vi.fn(() => Promise.resolve());
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+    // The Rust core rejects control chars at Accept; if a bug ever let one
+    // through, the frontend copy path must still refuse it.
+    const sneaky: GenerationResult = {
+      ...RESULT,
+      artifact: {
+        ...RESULT.artifact,
+        content: "0 18 * * 1-5" + String.fromCharCode(0x1b) + "[31m",
+      },
+    };
+    setupIPC({
+      key_status: () => KEY_OK,
+      generate: () => sneaky,
+    });
+    render(<Popup />);
+
+    typeAndSubmit("every weekday at 6pm");
+    fireEvent.click(await screen.findByRole("button", { name: "Copy" }));
+
+    expect(
+      await screen.findByRole("button", { name: "Blocked: unsafe text" })
+    ).toBeInTheDocument();
+    expect(writeText).not.toHaveBeenCalled();
   });
 
   it("fills the input from an empty-state example chip", async () => {
@@ -214,5 +268,38 @@ describe("Popup", () => {
     expect(
       screen.getByRole("button", { name: "Open Settings" })
     ).toBeInTheDocument();
+  });
+
+  // MUST run last in this file: a successful providers_meta load is cached
+  // for the module's lifetime, and every earlier test relies on the static
+  // fallback (their IPC mock resolves providers_meta to undefined).
+  it("swaps chips and badge to the registry payload once providers_meta resolves", async () => {
+    setupIPC({
+      key_status: () => KEY_OK,
+      providers_meta: () => [
+        {
+          id: "sql",
+          aliases: ["q"],
+          hint: "registry SQL hint",
+          example: "sql: straight from the registry",
+        },
+      ],
+    });
+    render(<Popup />);
+
+    // Idle example chips re-render from the registry payload…
+    expect(
+      await screen.findByRole("button", {
+        name: "sql: straight from the registry",
+      })
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "regex for emails on my domain" })
+    ).toBeNull();
+
+    // …and a registry-declared alias drives the badge hint.
+    const box = screen.getByLabelText("Describe the artifact to generate");
+    fireEvent.change(box, { target: { value: "q: top customers" } });
+    expect(screen.getByText("registry SQL hint")).toBeInTheDocument();
   });
 });

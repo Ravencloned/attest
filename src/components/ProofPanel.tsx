@@ -1,10 +1,17 @@
 import type { Proof, ProofLine } from "../types";
 
-/** Emoji markers are decorative; screen readers get the sr-only word. */
-function marker(ok: ProofLine["ok"]): { icon: string; text: string } {
-  if (ok === true) return { icon: "✅", text: "passed" };
-  if (ok === false) return { icon: "❌", text: "failed" };
-  return { icon: "•", text: "note" };
+/** Emoji markers are decorative; screen readers get the sr-only word. An
+ * `ok: null` line with `level: "warn"` is a caveat — visually and audibly
+ * distinct from the neutral "•" note. */
+function marker(line: ProofLine): {
+  icon: string;
+  text: string;
+  warn: boolean;
+} {
+  if (line.ok === true) return { icon: "✅", text: "passed", warn: false };
+  if (line.ok === false) return { icon: "❌", text: "failed", warn: false };
+  if (line.level === "warn") return { icon: "⚠", text: "warning:", warn: true };
+  return { icon: "•", text: "note", warn: false };
 }
 
 /**
@@ -32,9 +39,12 @@ export default function ProofPanel({ proof }: { proof: Proof }) {
       {proof.lines.length > 0 && (
         <ul className="proof__lines">
           {proof.lines.map((line, i) => {
-            const m = marker(line.ok);
+            const m = marker(line);
             return (
-              <li key={i} className="proof__line">
+              <li
+                key={i}
+                className={`proof__line${m.warn ? " proof__line--warn" : ""}`}
+              >
                 <span className="proof__marker">
                   <span aria-hidden="true">{m.icon}</span>
                   <span className="sr-only">{m.text}</span>
