@@ -122,6 +122,23 @@ impl Provider for JqProvider {
         if has_word("regex") || has_word("regexp") || s.contains("regular expression") {
             score -= 0.4;
         }
+        // SQL asks route to the sql provider — but penalize only its STRONG
+        // markers: "query" and "table" are everyday words in jq requests too.
+        let sqlish = ["sql", "select", "upsert", "database"];
+        if sqlish.iter().any(|k| has_word(k)) || s.contains("group by") {
+            score -= 0.3;
+        }
+        // Same for explicit date-format asks.
+        let datefmtish = ["strftime", "yyyy", "iso8601"];
+        if datefmtish.iter().any(|k| has_word(k))
+            || s.contains("date format")
+            || s.contains("format date")
+            || s.contains("timestamp format")
+            || s.contains("date string")
+            || s.contains("iso 8601")
+        {
+            score -= 0.3;
+        }
         score.clamp(0.0, 1.0)
     }
 

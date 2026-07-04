@@ -102,9 +102,16 @@ pub fn route<'p>(
 
     // Explicit prefix, e.g. "cron: every friday".
     if let Some((prefix, rest)) = input.split_once(':') {
-        // Only treat short leading tokens as prefixes (avoid eating real
-        // colons, e.g. "9:30 every day" or URLs).
-        if prefix.len() <= 6 && !prefix.contains(char::is_whitespace) {
+        // Only treat leading tokens no longer than the longest registered
+        // id/alias as prefixes (avoid eating real colons, e.g. "9:30 every
+        // day" or URLs).
+        let max_prefix = providers
+            .iter()
+            .flat_map(|p| std::iter::once(p.id()).chain(p.aliases().iter().copied()))
+            .map(str::len)
+            .max()
+            .unwrap_or(0);
+        if prefix.len() <= max_prefix && !prefix.contains(char::is_whitespace) {
             let name = prefix.trim().to_ascii_lowercase();
             if let Some(p) = providers
                 .iter()
@@ -124,9 +131,7 @@ pub fn route<'p>(
     let mut best: Option<(&'p dyn Provider, f32)> = None;
     for p in providers {
         let score = p.detect(input);
-        // (map_or, not Option::is_none_or: the latter is stable only since
-        // Rust 1.82 and this crate's MSRV is 1.77.)
-        if best.map_or(true, |(_, s)| score > s) {
+        if best.is_none_or(|(_, s)| score > s) {
             best = Some((p.as_ref(), score));
         }
     }
@@ -204,9 +209,10 @@ mod routing_tests {
         }
     }
 
-    /// Hand-simulated routing matrix: realistic unprefixed inputs must land
-    /// on the right provider now that cron has no free baseline and all three
-    /// providers penalize each other's explicit signals symmetrically.
+    /// Hand-simulated routing matrix: realistic unprefixed (and prefixed)
+    /// inputs must land on the right provider now that cron has no free
+    /// baseline and every provider penalizes the others' explicit signals
+    /// symmetrically.
     #[test]
     fn routing_matrix_sends_each_intent_to_its_provider() {
         let cases = [
@@ -220,12 +226,23 @@ mod routing_tests {
             ("9:30 every day", "cron"),
             ("cron for every 15 minutes", "cron"),
             ("jq to get the user ids", "jq"),
+            ("jq: get names", "jq"),
             ("extract the name field from this json", "jq"),
             (
                 r#"get all names from this json [{"name": "Ada"}, {"name": "Bo"}]"#,
                 "jq",
             ),
+            (
+                r#"get all user names from this json {"users": [{"name": "Ada"}]}"#,
+                "jq",
+            ),
             (".items[0].name from this json", "jq"),
+            ("strftime for 2026-07-04", "datefmt"),
+            ("date format like 2026-07-04 18:30", "datefmt"),
+            // Alias prefix: `date:` belongs to the datefmt provider.
+            ("date: iso 8601 with milliseconds", "datefmt"),
+            ("sql: top 3 customers by revenue", "sql"),
+            ("select all users older than 30 from the users table", "sql"),
         ];
         for (input, want) in cases {
             let r = route(registry(), input, None)
@@ -295,5 +312,19 @@ mod routing_tests {
         }
         // A non-alias still refuses (detect() is 0.0 -> below MIN_CONFIDENCE).
         assert!(route(&providers, "zz: do the thing", None).is_err());
+    }
+
+    #[test]
+    fn long_prefixes_route_datefmt_and_strftime() {
+        // 'datefmt' (7) and 'strftime' (8) exceed the old 6-char prefix cap —
+        // the cap is now derived from the registry so these must route.
+        for input in [
+            "datefmt: iso 8601 with time",
+            "strftime: 2026-07-04 18:30",
+            "date: year-month-day",
+        ] {
+            let r = route(registry(), input, None).unwrap();
+            assert_eq!(r.provider.id(), "datefmt", "{input}");
+        }
     }
 }

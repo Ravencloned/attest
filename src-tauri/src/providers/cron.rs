@@ -79,6 +79,24 @@ impl Provider for CronProvider {
         if !super::jq::embedded_json_values(input).is_empty() {
             score -= 0.4;
         }
+        // SQL and date-format asks have their own providers; their explicit
+        // signals must not route here on a stray "every" either.
+        let sqlish = [
+            "sql", "query", "select", "table", "tables", "join", "database", "db", "upsert",
+        ];
+        if sqlish.iter().any(|k| has_word(k)) || s.contains("group by") || s.contains("order by") {
+            score -= 0.3;
+        }
+        let datefmtish = ["strftime", "yyyy", "iso8601"];
+        if datefmtish.iter().any(|k| has_word(k))
+            || s.contains("date format")
+            || s.contains("format date")
+            || s.contains("timestamp format")
+            || s.contains("date string")
+            || s.contains("iso 8601")
+        {
+            score -= 0.3;
+        }
         score.clamp(0.0, 1.0)
     }
 

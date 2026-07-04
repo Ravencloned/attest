@@ -127,6 +127,24 @@ impl Provider for RegexProvider {
         if jsonish.iter().any(|k| has_word(k)) {
             score -= 0.3;
         }
+        // SQL and date-format asks have their own providers now — penalize
+        // their explicit signals symmetrically.
+        let sqlish = [
+            "sql", "query", "select", "table", "tables", "join", "database", "db", "upsert",
+        ];
+        if sqlish.iter().any(|k| has_word(k)) || s.contains("group by") || s.contains("order by") {
+            score -= 0.3;
+        }
+        let datefmtish = ["strftime", "yyyy", "iso8601"];
+        if datefmtish.iter().any(|k| has_word(k))
+            || s.contains("date format")
+            || s.contains("format date")
+            || s.contains("timestamp format")
+            || s.contains("date string")
+            || s.contains("iso 8601")
+        {
+            score -= 0.3;
+        }
         score.clamp(0.0, 1.0)
     }
 
@@ -285,7 +303,9 @@ fn prove_regex(pattern: &str, flags: &str, tests: &[TestCase]) -> Proof {
     }
 
     if !flags.is_empty() {
-        lines.push(ProofLine::info(
+        // A warning, not a note: pasting this into `new RegExp()` is a hard
+        // SyntaxError, and the user must not miss that.
+        lines.push(ProofLine::warn(
             format!("flags folded in as (?{flags}) — Python/PCRE style"),
             format!(
                 "JavaScript RegExp rejects inline flag groups: drop the leading \
@@ -293,9 +313,18 @@ fn prove_regex(pattern: &str, flags: &str, tests: &[TestCase]) -> Proof {
             ),
         ));
     }
-    lines.push(ProofLine::info(
+    if backtracking_prone(pattern) {
+        // Only genuinely risky shapes earn this — stamping it on every \d+
+        // would dilute what the green badge means.
+        lines.push(ProofLine::warn(
+            "pattern has backtracking-prone constructs",
+            "a quantified group containing a quantifier/alternation (or a \
+             backreference) can blow up on hostile input — verify \
+             catastrophic-backtracking risk yourself",
+        ));
+    }
+    lines.push(ProofLine::plain(
         "proven with fancy-regex; PCRE-style syntax",
-        "verify catastrophic-backtracking risk for hostile input yourself",
     ));
 
     let total = tests.len();
@@ -328,6 +357,64 @@ fn quote(text: &str) -> String {
         t.push('…');
     }
     format!("\"{t}\"")
+}
+
+/// Cheap syntactic screen for backtracking-prone shapes: a `*`/`+`/`{`-
+/// quantified group whose body contains a quantifier or alternation, or any
+/// backreference. Escapes and character classes are skipped so `[+*]+` or
+/// `\(` can't false-positive. Heuristic by design — it gates a warning, not
+/// the proof itself.
+fn backtracking_prone(pattern: &str) -> bool {
+    let bytes = pattern.as_bytes();
+    let mut stack: Vec<bool> = Vec::new(); // does this group body contain * + { or | ?
+    let mut in_class = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\\' {
+            // A backreference ..\9 anywhere is prone.
+            if matches!(bytes.get(i + 1), Some(d) if d.is_ascii_digit() && *d != b'0') {
+                return true;
+            }
+            i += 2;
+            continue;
+        }
+        if in_class {
+            if b == b']' {
+                in_class = false;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'[' => in_class = true,
+            b'(' => stack.push(false),
+            b'*' | b'+' | b'{' | b'|' => {
+                if let Some(top) = stack.last_mut() {
+                    *top = true;
+                }
+            }
+            b')' => {
+                let body_quantified = stack.pop().unwrap_or(false);
+                let group_quantified =
+                    matches!(bytes.get(i + 1), Some(b'*') | Some(b'+') | Some(b'{'));
+                if body_quantified && group_quantified {
+                    return true;
+                }
+                // Both a quantified group and any quantifier nested inside it
+                // count as quantifier content for the parent — `((a+)b)*`
+                // must trip on the outer close.
+                if group_quantified || body_quantified {
+                    if let Some(top) = stack.last_mut() {
+                        *top = true;
+                    }
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    false
 }
 
 #[cfg(test)]
@@ -584,5 +671,41 @@ mod tests {
         assert!(p.verified);
         assert!(p.lines[0].label.len() < 100);
         assert!(p.lines[0].label.contains('…'));
+    }
+
+    #[test]
+    fn backtracking_screen_flags_only_risky_shapes() {
+        // Risky: quantified group with inner quantifier/alternation, backrefs.
+        assert!(backtracking_prone("(a+)+"));
+        assert!(backtracking_prone("(a|b)*"));
+        assert!(backtracking_prone("(?:\\w+ )*x"));
+        assert!(backtracking_prone("(a) \\1"));
+        assert!(backtracking_prone("((a+)b)*"));
+        // Safe: plain quantifiers, unquantified groups, classes, escapes.
+        assert!(!backtracking_prone("\\d+"));
+        assert!(!backtracking_prone("(abc)+"));
+        assert!(!backtracking_prone("[+*]+"));
+        assert!(!backtracking_prone("(a+)?"));
+        assert!(!backtracking_prone("\\(x+\\)"));
+    }
+
+    #[test]
+    fn redos_caveat_only_on_risky_patterns_and_js_note_is_a_warning() {
+        let tests = [tc("aaa", true), tc("b", false)];
+        let risky = prove_regex("(a+)+", "", &tests);
+        assert!(risky
+            .lines
+            .iter()
+            .any(|l| l.level.as_deref() == Some("warn") && l.label.contains("backtracking-prone")));
+        let safe = prove_regex("a+", "", &tests);
+        assert!(!safe.lines.iter().any(|l| l.label.contains("backtracking")));
+        // The JS inline-flags note is warn-tier.
+        let flagged = prove_regex("(?i)hello", "i", &[tc("HELLO", true), tc("x", false)]);
+        let note = flagged
+            .lines
+            .iter()
+            .find(|l| l.label.contains("(?i)"))
+            .unwrap();
+        assert_eq!(note.level.as_deref(), Some("warn"));
     }
 }
