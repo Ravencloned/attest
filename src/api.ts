@@ -17,10 +17,12 @@ export function toAppError(e: unknown): AppError {
 
 export async function generate(
   input: string,
+  genId: number,
   forcedProvider?: string | null
 ): Promise<GenerationResult> {
   return invoke<GenerationResult>("generate", {
     input,
+    genId,
     forcedProvider: forcedProvider ?? null,
   });
 }

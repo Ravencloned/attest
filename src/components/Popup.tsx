@@ -8,7 +8,7 @@ import {
   openSettingsWindow,
   toAppError,
 } from "../api";
-import type { GenerationResult, InsertOutcome } from "../types";
+import type { GenChunk, GenerationResult, InsertOutcome } from "../types";
 import { EVT_GEN_CHUNK, EVT_POPUP_SHOWN } from "../types";
 import ProofPanel from "./ProofPanel";
 import { useAutosize } from "../useAutosize";
@@ -65,8 +65,10 @@ export default function Popup() {
     focusInput();
     void checkKey();
 
-    const unlistenChunk = listen<string>(EVT_GEN_CHUNK, (e) => {
-      setStream((s) => s + e.payload);
+    const unlistenChunk = listen<GenChunk>(EVT_GEN_CHUNK, (e) => {
+      // Drop strays from a superseded/cancelled generation.
+      if (e.payload.id !== genSeq.current) return;
+      setStream((s) => s + e.payload.delta);
     });
     // Rust emits this each time it shows the popup window.
     const unlistenShown = listen(EVT_POPUP_SHOWN, () => {
@@ -99,7 +101,7 @@ export default function Popup() {
     setStream("");
     setStatus({ kind: "generating" });
     try {
-      const result = await generate(trimmed);
+      const result = await generate(trimmed, seq);
       if (seq !== genSeq.current) return; // superseded
       setStatus({ kind: "result", result });
     } catch (e) {

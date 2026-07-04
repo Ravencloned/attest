@@ -61,6 +61,13 @@ export interface InsertOutcome {
   message: string;
 }
 
+/** Payload of a streamed generation token. `id` is the genId passed to
+ * `generate`, so the popup can drop chunks from a superseded generation. */
+export interface GenChunk {
+  id: number;
+  delta: string;
+}
+
 // Event names emitted by the Rust core.
 export const EVT_GEN_CHUNK = "attest://gen-chunk";
 export const EVT_POPUP_SHOWN = "attest://popup-shown";
