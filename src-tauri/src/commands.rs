@@ -64,12 +64,8 @@ pub async fn generate(
     let tz = state.resolved_timezone();
 
     // Route to a provider.
-    let providers = registry();
-    let route = route(&providers, &input, forced_provider.as_deref())?;
-    let provider = providers
-        .into_iter()
-        .find(|p| p.id() == route.provider_id)
-        .ok_or(AppError::NoProvider)?;
+    let route = route(registry(), &input, forced_provider.as_deref())?;
+    let provider = route.provider;
 
     let messages = provider.build_messages(&route.cleaned_input, &tz);
     let cfg = ChatConfig {

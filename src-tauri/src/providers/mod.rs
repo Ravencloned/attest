@@ -1,4 +1,4 @@
-//! Provider architecture. Each artifact type (cron now; regex/jq/git later) is
+//! Provider architecture. Each artifact type (cron, regex, jq; git later) is
 //! a self-contained module implementing [`Provider`]. Adding a new type is one
 //! new file plus one line in [`registry`] — the core never changes.
 //!
@@ -8,14 +8,24 @@
 //! must ACTUALLY run/validate — never fake it.
 
 pub mod cron;
+pub mod jq;
+pub mod regex;
+
+use std::sync::OnceLock;
 
 use crate::error::{AppError, AppResult};
 use crate::llm::Message;
 use crate::model::{Artifact, Proof};
 
 pub trait Provider: Send + Sync {
-    /// Stable id, e.g. "cron". Also the explicit prefix (`cron:`).
+    /// Stable id, e.g. "cron". Also usable as an explicit prefix (`cron:`).
     fn id(&self) -> &'static str;
+
+    /// Extra names accepted as an explicit `prefix:` besides [`Provider::id`]
+    /// (e.g. `re:` for regex).
+    fn aliases(&self) -> &'static [&'static str] {
+        &[]
+    }
 
     /// Confidence in [0.0, 1.0] that this provider fits the input. Used for
     /// routing when no explicit prefix is given.
@@ -33,81 +43,100 @@ pub trait Provider: Send + Sync {
     fn prove(&self, artifact: &Artifact) -> Proof;
 }
 
-/// All registered providers. Phase 2/3 append regex/jq/git here.
-pub fn registry() -> Vec<Box<dyn Provider>> {
-    vec![Box::new(cron::CronProvider)]
+/// All registered providers, constructed once for the life of the process
+/// (generation is hotkey-triggered; no reason to re-box on every call).
+pub fn registry() -> &'static [Box<dyn Provider>] {
+    static REGISTRY: OnceLock<Vec<Box<dyn Provider>>> = OnceLock::new();
+    REGISTRY.get_or_init(|| {
+        vec![
+            Box::new(cron::CronProvider),
+            Box::new(regex::RegexProvider),
+            Box::new(jq::JqProvider),
+        ]
+    })
 }
 
-/// Aliases the user can type as an explicit prefix.
-fn resolve_alias(prefix: &str) -> Option<&'static str> {
-    match prefix.to_ascii_lowercase().as_str() {
-        "cron" => Some("cron"),
-        "re" | "regex" => Some("regex"),
-        "jq" => Some("jq"),
-        "git" => Some("git"),
-        _ => None,
-    }
-}
+/// Minimum `detect()` score required to auto-route without an explicit prefix.
+/// Below this we refuse to guess and ask the user to prefix — misrouting an
+/// ambiguous request wastes an LLM round-trip and erodes trust in the proof.
+const MIN_CONFIDENCE: f32 = 0.25;
 
-pub struct Route {
-    pub provider_id: &'static str,
+pub struct Route<'p> {
+    pub provider: &'p dyn Provider,
     /// Input with any explicit prefix stripped.
     pub cleaned_input: String,
 }
 
 /// Decide which provider handles this input.
 ///
-/// - An explicit `prefix:` forces that provider (error if unknown/unregistered).
+/// - An explicit `prefix:` (a provider id or alias) forces that provider.
 /// - `forced` (from the UI) does the same.
-/// - Otherwise route by highest `detect()` score; if exactly one provider is
-///   registered it always wins (Phase 1 has only cron).
-pub fn route(
-    providers: &[Box<dyn Provider>],
+/// - Otherwise route by highest `detect()` score, requiring at least
+///   [`MIN_CONFIDENCE`] — refusing to guess beats guessing wrong.
+pub fn route<'p>(
+    providers: &'p [Box<dyn Provider>],
     input: &str,
     forced: Option<&str>,
-) -> AppResult<Route> {
+) -> AppResult<Route<'p>> {
     if let Some(f) = forced {
-        let id = providers
+        let provider = providers
             .iter()
             .find(|p| p.id() == f)
-            .map(|p| p.id())
             .ok_or(AppError::NoProvider)?;
         return Ok(Route {
-            provider_id: id,
+            provider: provider.as_ref(),
             cleaned_input: input.trim().to_string(),
         });
     }
 
     // Explicit prefix, e.g. "cron: every friday".
     if let Some((prefix, rest)) = input.split_once(':') {
-        // Only treat short leading tokens as prefixes (avoid eating real colons).
+        // Only treat short leading tokens as prefixes (avoid eating real
+        // colons, e.g. "9:30 every day" or URLs).
         if prefix.len() <= 6 && !prefix.contains(char::is_whitespace) {
-            if let Some(alias) = resolve_alias(prefix.trim()) {
-                if let Some(p) = providers.iter().find(|p| p.id() == alias) {
-                    return Ok(Route {
-                        provider_id: p.id(),
-                        cleaned_input: rest.trim().to_string(),
-                    });
-                }
-                // Prefix names a real (future) provider that isn't built yet.
-                return Err(AppError::NoProvider);
+            let name = prefix.trim().to_ascii_lowercase();
+            if let Some(p) = providers
+                .iter()
+                .find(|p| p.id() == name || p.aliases().contains(&name.as_str()))
+            {
+                return Ok(Route {
+                    provider: p.as_ref(),
+                    cleaned_input: rest.trim().to_string(),
+                });
             }
+            // An unrecognized token before ':' is treated as content, not an
+            // error — it may be a legitimate colon ("9:30", "note: …").
         }
     }
 
     // Score-based routing.
-    let mut best: Option<(&'static str, f32)> = None;
+    let mut best: Option<(&'p dyn Provider, f32)> = None;
     for p in providers {
         let score = p.detect(input);
-        if best.map_or(true, |(_, s)| score > s) {
-            best = Some((p.id(), score));
+        if best.is_none_or(|(_, s)| score > s) {
+            best = Some((p.as_ref(), score));
         }
     }
     match best {
-        Some((id, _)) => Ok(Route {
-            provider_id: id,
+        Some((p, score)) if score >= MIN_CONFIDENCE => Ok(Route {
+            provider: p,
             cleaned_input: input.trim().to_string(),
         }),
+        Some(_) => Err(AppError::Ambiguous(prefix_hint(providers))),
         None => Err(AppError::NoProvider),
+    }
+}
+
+/// "`cron:`, `regex:` or `jq:`" — built from what is actually registered.
+fn prefix_hint(providers: &[Box<dyn Provider>]) -> String {
+    let ids: Vec<String> = providers.iter().map(|p| format!("`{}:`", p.id())).collect();
+    match ids.len() {
+        0 => String::new(),
+        1 => ids[0].clone(),
+        _ => format!(
+            "{} or {}",
+            ids[..ids.len() - 1].join(", "),
+            ids[ids.len() - 1]
+        ),
     }
 }

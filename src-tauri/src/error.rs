@@ -21,8 +21,15 @@ pub enum AppError {
     #[error("The model returned output we couldn't parse into an artifact: {0}")]
     MalformedOutput(String),
 
-    #[error("That artifact type isn't available yet. Phase 1 supports schedules — try describing one, or prefix with `cron:`.")]
+    #[error(
+        "That artifact type isn't available. Prefix your request with `cron:`, `regex:` or `jq:`."
+    )]
     NoProvider,
+
+    #[error(
+        "Couldn't tell what kind of artifact you want. Prefix your request with {0} to choose."
+    )]
+    Ambiguous(String),
 
     #[error("Keychain error: {0}")]
     Keychain(String),
@@ -49,6 +56,7 @@ impl AppError {
             AppError::Network(_) => "network",
             AppError::MalformedOutput(_) => "malformed_output",
             AppError::NoProvider => "no_provider",
+            AppError::Ambiguous(_) => "ambiguous",
             AppError::Keychain(_) => "keychain",
             AppError::Settings(_) => "settings",
             AppError::Insert(_) => "insert",
