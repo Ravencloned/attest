@@ -4,6 +4,27 @@
   "description": "Attest — turn plain English into the exact dev artifact you need, and prove it's correct before inserting it at your cursor.",
   "type": "module",
   "license": "MIT",
+  "author": "Yash Nautiyal",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yashnautiyal/attest.git"
+  },
+  "homepage": "https://github.com/yashnautiyal/attest#readme",
+  "bugs": {
+    "url": "https://github.com/yashnautiyal/attest/issues"
+  },
+  "keywords": [
+    "tauri",
+    "cron",
+    "regex",
+    "jq",
+    "llm",
+    "developer-tools",
+    "desktop"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
