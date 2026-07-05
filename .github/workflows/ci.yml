@@ -114,7 +114,7 @@ jobs:
       # Advisories, license allow-list and duplicate-crate bans, configured in
       # src-tauri/deny.toml (cargo-deny reads it from the manifest's dir).
       # Runs on metadata only — no build, so no Tauri system deps needed.
-      - uses: EmbarkStudios/cargo-deny-action@d8395c1c8c9df74d968a3bcbba5533e396ff43cf # v2.0.9
+      - uses: EmbarkStudios/cargo-deny-action@bb137d7af7e4fb67e5f82a49c4fce4fad40782fe # v2.0.20
         with:
           command: check advisories bans licenses sources
           manifest-path: src-tauri/Cargo.toml
