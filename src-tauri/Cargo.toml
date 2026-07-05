@@ -53,7 +53,7 @@ tauri-plugin-log = "2"
 tauri-plugin-opener = "2"
 
 # SQL proof — in-memory SQLite, bundled so no system lib is needed.
-rusqlite = { version = "0.37", features = ["bundled", "limits"] }
+rusqlite = { version = "0.40", features = ["bundled", "limits"] }
 
 # cron proof.
 croner = "2"
