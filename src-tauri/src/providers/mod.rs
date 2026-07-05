@@ -327,4 +327,37 @@ mod routing_tests {
             assert_eq!(r.provider.id(), "datefmt", "{input}");
         }
     }
+
+    #[test]
+    fn json_select_phrasing_still_routes_to_jq() {
+        // The SQL rebalance must not steal mainline jq phrasings that happen
+        // to say "select" while explicitly naming JSON.
+        for input in [
+            "select the name field from this json",
+            "select all the keys from this json object",
+        ] {
+            let r = route(registry(), input, None).unwrap();
+            assert_eq!(r.provider.id(), "jq", "{input}");
+        }
+    }
+
+    #[test]
+    fn schedule_asks_with_data_nouns_still_route_to_cron() {
+        // Generic data nouns must not cancel a strong schedule phrase.
+        for input in [
+            "back up the database every night at midnight",
+            "run the query daily at 9am",
+        ] {
+            let r = route(registry(), input, None).unwrap();
+            assert_eq!(r.provider.id(), "cron", "{input}");
+        }
+    }
+
+    #[test]
+    fn twelve_hour_format_ask_routes_to_datefmt() {
+        // "am"/"pm" are schedule signals, but an explicit format ask that
+        // mentions 12-hour time must still reach datefmt.
+        let r = route(registry(), "date format for 6pm like 06:00 PM", None).unwrap();
+        assert_eq!(r.provider.id(), "datefmt");
+    }
 }

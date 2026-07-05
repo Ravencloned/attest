@@ -52,11 +52,11 @@ impl Provider for DateFmtProvider {
             score += 0.7;
         }
         // "format date" also covers "format dates" as a substring.
-        if s.contains("date format")
+        let format_ask = s.contains("date format")
             || s.contains("format date")
             || s.contains("timestamp format")
-            || s.contains("date string")
-        {
+            || s.contains("date string");
+        if format_ask {
             score += 0.4;
         }
         if has_word("yyyy") || has_word("iso8601") || s.contains("iso 8601") {
@@ -65,7 +65,7 @@ impl Provider for DateFmtProvider {
         // Strong competing signals, symmetric with the penalties the other
         // providers apply. Schedule words weigh heaviest: "every friday at
         // 6pm" is a cron ask even though dates and clock times appear in it.
-        let schedule = [
+        let mut schedule = vec![
             "every",
             "daily",
             "weekly",
@@ -80,9 +80,13 @@ impl Provider for DateFmtProvider {
             "friday",
             "saturday",
             "sunday",
-            "am",
-            "pm",
         ];
+        // "am"/"pm" are schedule signals — except in an explicit format ask,
+        // where "format 6pm as ..." is a legitimate 12-hour formatting request.
+        if !format_ask {
+            schedule.push("am");
+            schedule.push("pm");
+        }
         if schedule.iter().any(|k| has_word(k)) {
             score -= 0.4;
         }
@@ -333,6 +337,46 @@ fn divergent_specifiers(format: &str) -> Vec<(String, &'static str)> {
                 "%f".into(),
                 "chrono renders fixed 9-digit nanoseconds; Python's strftime renders \
                  6-digit microseconds",
+            ),
+            // %.f / %.3f / %.6f / %.9f — chrono-only fractional-seconds forms.
+            '.' => {
+                let mut spec = String::from("%.");
+                if let Some(&d @ ('3' | '6' | '9')) = chars.peek() {
+                    chars.next();
+                    spec.push(d);
+                }
+                if chars.peek() == Some(&'f') {
+                    chars.next();
+                    spec.push('f');
+                    push(
+                        &mut found,
+                        spec,
+                        "chrono-only fractional-seconds form — C and Python strftime \
+                         have no %.f specifier",
+                    );
+                }
+            }
+            // %3f / %6f / %9f — chrono-only fixed-width fractional seconds.
+            '3' | '6' | '9' if chars.peek() == Some(&'f') => {
+                chars.next();
+                push(
+                    &mut found,
+                    format!("%{next}f"),
+                    "chrono-only fixed-width fractional seconds — no equivalent in \
+                     C or Python strftime",
+                );
+            }
+            // %P (lowercase am/pm) and %v (chrono day-month-year) are chrono-only.
+            'P' => push(
+                &mut found,
+                "%P".into(),
+                "chrono lowercase am/pm — C strftime has no %P; Python renders it \
+                 as a literal",
+            ),
+            'v' => push(
+                &mut found,
+                "%v".into(),
+                "chrono day-month-year shortcut — not a standard C/Python specifier",
             ),
             _ => {}
         }

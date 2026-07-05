@@ -394,8 +394,19 @@ fn backtracking_prone(pattern: &str) -> bool {
                     *top = true;
                 }
             }
+            // '?' is a quantifier too ((a?)* is a ReDoS shape) — but only when
+            // it does NOT open a group construct like (?: (?= (?! (?i) (?P<,
+            // which always follow '(' directly.
+            b'?' if i == 0 || bytes[i - 1] != b'(' => {
+                if let Some(top) = stack.last_mut() {
+                    *top = true;
+                }
+            }
             b')' => {
                 let body_quantified = stack.pop().unwrap_or(false);
+                // '?' is deliberately NOT here: an optional group runs at most
+                // once, so `(a+)?` cannot backtrack catastrophically — only a
+                // group that truly repeats (* + {n,}) can.
                 let group_quantified =
                     matches!(bytes.get(i + 1), Some(b'*') | Some(b'+') | Some(b'{'));
                 if body_quantified && group_quantified {

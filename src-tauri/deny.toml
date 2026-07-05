@@ -36,12 +36,18 @@ ignore = [
     "RUSTSEC-2024-0418",
     "RUSTSEC-2024-0419",
     "RUSTSEC-2024-0420",
-    # glib < 0.20 unsoundness in `VariantStrIter` (attest doesn't iterate
-    # GVariant strings; glib is pinned to 0.18 by the Tauri GTK3 stack above).
-    "RUSTSEC-2024-0429",
     # proc-macro-error is unmaintained (proc-macro build-time dependency of
     # the GTK3 macros above; not present in shipped binaries' runtime paths).
     "RUSTSEC-2024-0370",
+    # --- rust-unic crates, pulled in via urlpattern -> tauri-utils. ---
+    # Declared unmaintained (rustsec/advisory-db#2414); no safe upgrade exists
+    # until tauri-utils/urlpattern migrate off rust-unic. Each unic crate has
+    # its own advisory id. Remove each once the check passes without it.
+    "RUSTSEC-2025-0075",
+    "RUSTSEC-2025-0080",
+    "RUSTSEC-2025-0081",
+    "RUSTSEC-2025-0098",
+    "RUSTSEC-2025-0100",
 ]
 
 # ---------------------------------------------------------------------------

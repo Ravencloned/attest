@@ -42,7 +42,7 @@ hardened supply chain.
 ### CI
 - Every third-party GitHub Action pinned to a full commit SHA in both
   workflows.
-- New MSRV job (`cargo check` on Rust 1.82, matching `rust-version` — the
+- New MSRV job (`cargo check` on Rust 1.88, matching `rust-version` — the
   previously advertised MSRV was wrong) and `--locked` on all cargo CI
   invocations.
 - New audit job: `cargo deny` (RUSTSEC advisories, license allow-list,

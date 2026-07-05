@@ -123,9 +123,14 @@ impl Provider for JqProvider {
             score -= 0.4;
         }
         // SQL asks route to the sql provider — but penalize only its STRONG
-        // markers: "query" and "table" are everyday words in jq requests too.
-        let sqlish = ["sql", "select", "upsert", "database"];
-        if sqlish.iter().any(|k| has_word(k)) || s.contains("group by") {
+        // markers, and never at all when the request is explicitly about
+        // JSON: "select the name field from this json" is mainline jq.
+        let json_signal = has_word("json") || !embedded_json_values(input).is_empty();
+        let sqlish = ["sql", "upsert", "database"];
+        let sql_marked = sqlish.iter().any(|k| has_word(k))
+            || s.contains("group by")
+            || (has_word("select") && !json_signal);
+        if sql_marked {
             score -= 0.3;
         }
         // Same for explicit date-format asks.

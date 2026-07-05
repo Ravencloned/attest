@@ -167,6 +167,24 @@ pub(crate) fn unsafe_content_char(text: &str) -> Option<char> {
                 | '\u{2060}'
                 // U+FEFF ZERO WIDTH NO-BREAK SPACE / BOM — invisible.
                 | '\u{FEFF}'
+                // U+00AD SOFT HYPHEN — invisible in most renderers.
+                | '\u{00AD}'
+                // U+034F COMBINING GRAPHEME JOINER — invisible.
+                | '\u{034F}'
+                // U+115F/U+1160 Hangul choseong/jungseong fillers — invisible.
+                | '\u{115F}' | '\u{1160}'
+                // U+17B4/U+17B5 Khmer inherent vowels — invisible.
+                | '\u{17B4}' | '\u{17B5}'
+                // U+180B..U+180F Mongolian variation/vowel separators.
+                | '\u{180B}'..='\u{180F}'
+                // U+FFF9..U+FFFB interlinear annotation controls.
+                | '\u{FFF9}'..='\u{FFFB}'
+                // U+E0000..U+E007F tag characters (deprecated, invisible).
+                | '\u{E0000}'..='\u{E007F}'
+                // Variation selectors (VS1-16 and supplement) — can alter
+                // rendering invisibly.
+                | '\u{FE00}'..='\u{FE0F}'
+                | '\u{E0100}'..='\u{E01EF}'
             )
     })
 }

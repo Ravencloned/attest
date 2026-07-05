@@ -29,9 +29,10 @@ fn aliases(&self) -> &'static [&'static str] { &["re"] }
 ```
 
 `id()` is the stable identifier *and* the explicit prefix users type
-(`regex: match ISO dates`). Aliases are extra prefixes (`re:`). Keep prefixes
-at 6 characters or fewer — the router only treats short leading tokens as
-prefixes so real colons in input (`9:30 every day`) survive.
+(`regex: match ISO dates`). Aliases are extra prefixes (`re:`). Prefixes of any
+length route: the router treats a leading token as a prefix only when it is no
+longer than the longest registered id or alias (the cap is derived from the
+registry), so real colons in input (`9:30 every day`) still survive.
 
 ### `hint()` and `example()`
 

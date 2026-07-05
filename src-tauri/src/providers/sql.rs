@@ -267,14 +267,19 @@ fn prove_sql_with_budget(statement: &str, extra: &Value, budget: Duration) -> Pr
             ),
         );
     }
-    // ATTACH is the one statement that reaches outside the throwaway
-    // database (it opens files on disk) — never run it as a proof.
-    if word_boundary(&statement.to_ascii_lowercase(), "attach") {
+    // ATTACH and VACUUM are the statements that reach outside the throwaway
+    // database: ATTACH opens a file on disk, and `VACUUM ... INTO 'path'`
+    // writes a full database copy to an arbitrary path. Never run either as a
+    // proof. (A plain VACUUM is a no-op on an in-memory database, so refusing
+    // the whole keyword costs nothing legitimate.)
+    let lower = statement.to_ascii_lowercase();
+    if word_boundary(&lower, "attach") || word_boundary(&lower, "vacuum") {
         return Proof::unverified(
             KIND,
             short(),
-            "Refusing to prove a statement containing ATTACH — the proof sandbox \
-             is a throwaway in-memory database only.",
+            "Refusing to prove a statement containing ATTACH or VACUUM — the \
+             proof sandbox is a throwaway in-memory database and must never \
+             touch the filesystem.",
         );
     }
 
@@ -306,7 +311,16 @@ fn prove_sql_with_budget(statement: &str, extra: &Value, budget: Duration) -> Pr
     };
 
     let conn = match Connection::open_in_memory() {
-        Ok(c) => c,
+        Ok(c) => {
+            // Cap any single value SQLite will materialize. Without this a
+            // one-line statement like `SELECT hex(zeroblob(2e8))` allocates
+            // hundreds of MB in a single step (before any per-row deadline can
+            // fire) and can OOM the process. 1 MB is far above any result
+            // worth attesting; an oversized value fails the step cleanly and
+            // the existing error path reports it as unverified.
+            let _ = c.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH, 1_000_000);
+            c
+        }
         Err(e) => {
             return Proof::unverified(
                 KIND,
@@ -735,8 +749,6 @@ fn token_present(s: &str, token: &str, require_call: bool) -> bool {
         let after_ok = if require_call {
             s[end..].trim_start().starts_with('(')
         } else {
-            // (match, not Option::is_none_or: the latter is stable only
-            // since Rust 1.82 and this crate's MSRV is 1.77.)
             match s.as_bytes().get(end) {
                 Some(&c) => !ident(c),
                 None => true,
@@ -997,6 +1009,30 @@ mod tests {
         );
         assert!(!p.verified);
         assert!(p.error.unwrap().contains("ATTACH"));
+    }
+
+    #[test]
+    fn vacuum_into_is_refused_and_writes_no_file() {
+        let target = std::env::temp_dir().join("attest_vacuum_probe.db");
+        let _ = std::fs::remove_file(&target);
+        let stmt = format!("VACUUM main INTO '{}'", target.display());
+        let p = prove_with(&stmt, json!([]), json!({}), json!([]));
+        assert!(!p.verified, "VACUUM INTO must never prove verified");
+        assert!(p.error.unwrap().contains("VACUUM"));
+        assert!(!target.exists(), "the proof must not write a file to disk");
+    }
+
+    #[test]
+    fn oversized_result_cell_is_unverified_not_oom() {
+        // A single 200 MB cell must fail the SQLITE_LIMIT_LENGTH cap and be
+        // reported honestly rather than allocated.
+        let p = prove_with(
+            "SELECT hex(zeroblob(200000000))",
+            json!([]),
+            json!({}),
+            json!([["irrelevant"]]),
+        );
+        assert!(!p.verified);
     }
 
     #[test]

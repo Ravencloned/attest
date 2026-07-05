@@ -38,7 +38,7 @@ cargo clippy         --manifest-path src-tauri/Cargo.toml --locked -- -D warning
 cargo test           --manifest-path src-tauri/Cargo.toml --locked
 ```
 
-CI additionally checks the crate on the MSRV (Rust 1.82) and runs a
+CI additionally checks the crate on the MSRV (Rust 1.88) and runs a
 supply-chain audit: `cargo deny check advisories bans licenses sources`
 (configured in `src-tauri/deny.toml` — advisory ignores and the license
 allow-list are documented inline there) plus `npm audit` on runtime

@@ -79,12 +79,15 @@ impl Provider for CronProvider {
         if !super::jq::embedded_json_values(input).is_empty() {
             score -= 0.4;
         }
-        // SQL and date-format asks have their own providers; their explicit
-        // signals must not route here on a stray "every" either.
-        let sqlish = [
-            "sql", "query", "select", "table", "tables", "join", "database", "db", "upsert",
-        ];
-        if sqlish.iter().any(|k| has_word(k)) || s.contains("group by") || s.contains("order by") {
+        // SQL asks have their own provider; but only STRONG SQL markers should
+        // repel cron. Generic data nouns ("query", "database", "table") appear
+        // in legitimate schedule asks ("back up the database every night",
+        // "run the query daily") and must not cancel a strong schedule phrase.
+        let sql_strong = ["sql", "select", "upsert", "join"];
+        if sql_strong.iter().any(|k| has_word(k))
+            || s.contains("group by")
+            || s.contains("order by")
+        {
             score -= 0.3;
         }
         let datefmtish = ["strftime", "yyyy", "iso8601"];
