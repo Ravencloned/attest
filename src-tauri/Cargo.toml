@@ -36,7 +36,7 @@ keyring = { version = "3", features = ["windows-native", "apple-native", "sync-s
 arboard = "3"
 
 # Cross-platform keystroke injection (SendInput on Windows, CGEvent on macOS).
-enigo = "0.2"
+enigo = "0.6"
 
 # regex proof — fancy-regex supports the lookaround/backreferences LLMs emit.
 fancy-regex = "0.18"
