@@ -6,7 +6,7 @@ key in the OS keychain — so we take reports seriously.
 ## Reporting a vulnerability
 
 Please **do not open a public issue** for security problems. Instead, use
-GitHub's [private vulnerability reporting](https://github.com/yashnautiyal/attest/security/advisories/new) on
+GitHub's [private vulnerability reporting](https://github.com/ravencloned/attest/security/advisories/new) on
 this repository, or email the maintainer directly at
 **yashnautiyal76@gmail.com**. You'll get an acknowledgement within a few days.
 

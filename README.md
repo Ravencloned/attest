@@ -1,7 +1,7 @@
 # Attest
 
-[![CI](https://github.com/yashnautiyal/attest/actions/workflows/ci.yml/badge.svg)](https://github.com/yashnautiyal/attest/actions/workflows/ci.yml)
-[![Latest release](https://img.shields.io/github/v/release/yashnautiyal/attest?include_prereleases)](https://github.com/yashnautiyal/attest/releases/latest)
+[![CI](https://github.com/ravencloned/attest/actions/workflows/ci.yml/badge.svg)](https://github.com/ravencloned/attest/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/ravencloned/attest?include_prereleases)](https://github.com/ravencloned/attest/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Windows](https://img.shields.io/badge/Windows-tier%201-brightgreen)
 ![macOS](https://img.shields.io/badge/macOS-experimental-orange)
@@ -90,7 +90,7 @@ and you never leave the app you were working in.
 ## Download
 
 Installers for each release are on the
-[GitHub Releases page](https://github.com/yashnautiyal/attest/releases):
+[GitHub Releases page](https://github.com/ravencloned/attest/releases):
 
 - **Windows:** `.msi` or `.exe` (NSIS)
 - **macOS:** `.dmg` (universal — one binary for Apple Silicon and Intel)

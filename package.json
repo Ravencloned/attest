@@ -7,11 +7,11 @@
   "author": "Yash Nautiyal",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/yashnautiyal/attest.git"
+    "url": "git+https://github.com/ravencloned/attest.git"
   },
-  "homepage": "https://github.com/yashnautiyal/attest#readme",
+  "homepage": "https://github.com/ravencloned/attest#readme",
   "bugs": {
-    "url": "https://github.com/yashnautiyal/attest/issues"
+    "url": "https://github.com/ravencloned/attest/issues"
   },
   "keywords": [
     "tauri",

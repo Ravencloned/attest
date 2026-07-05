@@ -1,7 +1,7 @@
 blank_issues_enabled: false
 contact_links:
   - name: Report a security vulnerability (private)
-    url: https://github.com/yashnautiyal/attest/security/advisories/new
+    url: https://github.com/ravencloned/attest/security/advisories/new
     about: >-
       Please never open a public issue for a vulnerability. Use GitHub's
       private reporting, or email yashnautiyal76@gmail.com (see SECURITY.md).

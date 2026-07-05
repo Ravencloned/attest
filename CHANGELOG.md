@@ -116,7 +116,7 @@ Phase 1: a genuinely usable proof-first cron generator.
 - Settings window (provider presets, base URL, model, hotkey, timezone) and a
   system-tray home.
 
-[Unreleased]: https://github.com/yashnautiyal/attest/compare/v0.3.0...HEAD
-[0.3.0]: https://github.com/yashnautiyal/attest/compare/v0.2.0...v0.3.0
-[0.2.0]: https://github.com/yashnautiyal/attest/compare/v0.1.0...v0.2.0
-[0.1.0]: https://github.com/yashnautiyal/attest/releases/tag/v0.1.0
+[Unreleased]: https://github.com/ravencloned/attest/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/ravencloned/attest/compare/v0.2.0...v0.3.0
+[0.2.0]: https://github.com/ravencloned/attest/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/ravencloned/attest/releases/tag/v0.1.0
