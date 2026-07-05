@@ -56,7 +56,7 @@ tauri-plugin-opener = "2"
 rusqlite = { version = "0.37", features = ["bundled", "limits"] }
 
 # cron proof.
-croner = "2"
+croner = "3"
 chrono = { version = "0.4", features = ["clock"] }
 chrono-tz = "0.10"
 iana-time-zone = "0.1"
